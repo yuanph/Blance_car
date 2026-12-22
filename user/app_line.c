@@ -11,22 +11,26 @@
 // 只改原有速度环和转向环的目标。控制参数为首轮试验初值，需用实车记录校准。
 static LineInfo line;
 static float ux,uy,heading,cruise,v,measured;
+// 直行速度斜坡沿用每秒 0.25 m/s 的变化率。延迟为首轮试验估计值，不是硬件常数。
+static const float ramp=LINE_RAMP_M_S2, brakeDelay=1.1f;
 static uint32_t began,beat,previous,stable,progressTime;
 static uint8_t epoch;
-static float best;
+static float best,windowError;
+static uint32_t windowStart;
+static uint8_t watching;
 const LineInfo *Line_Read(void){return &line;}
 static int busy(void){return line.state>=LINE_WAIT && line.state<=LINE_SETTLE;}
 static float clamp(float x,float m){return x>m?m:x< -m?-m:x;}
 static void finish(uint8_t why){
-    line.state=why;
-    v=0;line.accel=0;
+    line.state=why;line.slow=watching=0;
+    v=0;line.accel=line.correction=0;
     App_Control_SetMoveSpeed(0);
     App_Control_SetTurnSpeed(0);
 }
 void Line_Stop(void){if(busy())finish(LINE_CANCEL);}
 // 速度环反馈含车身俯仰角速度，静止平衡也会出现瞬时尖峰。
 // 启动看轮轴中心最近约 320 ms 的活动范围，同时检查最近 120 ms 是否正在离开原点。
-typedef struct {float x,y;uint32_t ms;} SampleXY;
+typedef struct {float x,y,command;uint32_t ms;} SampleXY;
 static SampleXY history[9];
 static uint8_t count,head,historyEpoch;
 void Line_Clear(void){Line_Stop();memset(&line,0,sizeof(line));count=head=0;}
@@ -39,9 +43,41 @@ static void observe(const Pose *q,uint32_t now){
     if(count && history[head].ms==q->ms)return;
     historyEpoch=q->epoch;
     head=(head+1)%9;
+    // 此刻的 v 是上个定位区间内实际下发的速度目标，切勿先更新 v 再记录。
+    history[head].command=v;
     history[head].x=q->x;history[head].y=q->y;history[head].ms=q->ms;
     if(count<9)count++;
 }
+// 9 个位置点包含 8 段路程。对比同一时间窗内的目标距离与实际纵向位移。
+// 速度环原始反馈包含车身摆动。这里另用轮轴位移判断是否持续落后，
+// 保留原 5 ms 反馈对快速扰动的响应。倒车时目标、位移和补偿均为负。
+static float trackingCorrection(float next)
+{
+    if(count<9)return 0;
+    const SampleXY *last=&history[head],*first=&history[(head+1)%9];
+    float duration=(last->ms-first->ms)*.001f;
+    float travel=(last->x-first->x)*ux+(last->y-first->y)*uy;
+    float demand=0;
+    for(unsigned k=0;k<8;k++){
+        unsigned i=(head+9-k)%9;
+        demand+=history[i].command*((history[i].ms-history[(i+8)%9].ms)*.001f);
+    }
+    float averageError=(demand-travel)/duration;
+    float currentError=next-travel/duration;
+    // 减速和换向时不要用旧误差继续推车。误差同向时取较小值，速度跟上即撤销。
+    if(averageError*currentError<=0)return 0;
+    return clamp(1.5f*clamp(averageError,fabsf(currentError)),ramp);
+}
+
+// 预留响应距离 |v|*T 和匀减速距离 v²/(2a)，反解当前允许的速度。
+// 有理化后在剩余距离接近 0 时避免两个相近浮点数相减。
+static float approachSpeed(float error)
+{
+    float d=fabsf(error),delaySpeed=ramp*brakeDelay;
+    float limit=2*ramp*d/(sqrtf(delaySpeed*delaySpeed+2*ramp*d)+delaySpeed);
+    return clamp(clamp(error*1.1f,limit),cruise);
+}
+
 static int stationary(const Pose *q){
     if(count<9 || historyEpoch!=q->epoch || history[head].ms!=q->ms)return 0;
     float xmin=q->x,xmax=q->x,ymin=q->y,ymax=q->y;
@@ -160,11 +196,27 @@ void Line_Update(float velocity){
         return;
     }
     if(fabsf(angle)>20 || (line.mm>0? -error:error)>.12f){finish(LINE_DEVIATION);return;}
-    // 连续 3 秒没有接近终点时停止，防止卡住后持续给速度。
+    // 15 mm 只决定提示，不再把慢速前进当成堵转。
+    // 在原限速下稳定给速才检查停滞。比较两个窗口的平均位置，降低单帧平衡摆动的影响。
     if(fabsf(error)<best-.015f){best=fabsf(error);progressTime=now;}
-    if(now-progressTime>3000 && fabsf(error)>.04f){finish(LINE_STALLED);return;}
+    line.slow=(now-progressTime>3000 && fabsf(error)>.04f);
+    float target=approachSpeed(error);
+    if(fabsf(v)<cruise || fabsf(target)<cruise || count<9){
+        watching=0;
+    }else{
+        float mean=0;
+        for(unsigned i=0;i<9;i++)mean+=history[i].x*ux+history[i].y*uy;
+        float distance=fabsf(line.mm*.001f-mean/9.0f);
+        if(!watching){
+            watching=1;windowStart=now;windowError=distance;
+        }else if(now-windowStart>3000){
+            // 已持续给出巡航速度且到目标的平均距离没有缩短，撤销驱动目标，防止顶着障碍物持续推。
+            if(distance>=windowError){finish(LINE_STALLED);return;}
+            windowStart=now;windowError=distance;
+        }
+    }
     // 比例减速，限制加减速斜率。终点附近允许低速回调，避免过冲后一直倒退。
-    float target=clamp(error*1.1f,cruise);
+    // 只改变开始减速的位置，停车验收条件沿用原值。
     if(fabsf(error)<=.02f){
         // 进入 2 cm 验收区后继续细调到 5 mm 内，避免总在边界提前刹停。
         if(fabsf(error)<=.005f)target=0;
@@ -175,8 +227,16 @@ void Line_Update(float velocity){
     }else{stable=0;line.state=LINE_RUN;}
     // 用速度斜坡的斜率预估需要的加速度，正反向都有效。通过 120 ms 低通平滑起步和制动。
     // 只对指令做差分，不对带噪声的编码器速度求导。上下限沿用原来的 0.25 m/s²。
-    float dv=clamp(target-v,.25f*dt);
+    float dv=clamp(target-v,ramp*dt);
     line.accel+=(dv/dt-line.accel)*dt/(.12f+dt);
     v+=dv;
+    // 低通平滑补偿，制动时防止此前的起步补偿抵消减速指令。
+    float wanted=trackingCorrection(v);
+    if(wanted*dv<0)wanted=0;
+    line.correction+=(wanted-line.correction)*dt/(.12f+dt);
+    // 限制旧补偿的消退速率，避免速度目标稍有抖动就让俯仰指令跳变。
+    // 制动时朝旧方向的残余补偿最多抵消本周期前馈，不允许把减速变为额外加速。
+    if(line.correction*line.accel<0 && line.accel*dv>0)
+        line.correction=clamp(line.correction,fabsf(line.accel));
     App_Control_SetMoveSpeed(v);
 }

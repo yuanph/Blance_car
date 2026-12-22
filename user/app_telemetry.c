@@ -135,7 +135,8 @@ static void collect(void)
             if(fast==7){
                 // A5 61 复用位置帧头。X/Y 为毫米，距离为有符号毫米，状态放在配置高四位。
                 const LineInfo *run=Line_Read();
-                uint16_t cfg=run->config|((uint16_t)run->state<<12);
+                // 配置位 11 仅回传慢进提示，状态仍为行驶，保持心跳和人工接管。
+                uint16_t cfg=run->config|(run->slow<<11)|((uint16_t)run->state<<12);
                 int16_t x=quantize(q->x*1000,32767),y=quantize(q->y*1000,32767);
                 brief.sync[1]=0x61;
                 memcpy(dst+8,&x,2);memcpy(dst+10,&y,2);

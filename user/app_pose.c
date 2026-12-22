@@ -32,15 +32,28 @@ static void integrate(int dl,int dr,float dg,float dt,float dp)
     float sigma=(!dl && !dr)?.045f:.18f+.035f*fabsf(dw);
     float r=sigma*sigma,s=pp+r;
     float err=wrap(ref+dw-pred);
-    // 轮差与陀螺冲突时只用陀螺，舍弃异常轮差，避免污染后续参考。
-    // 这只能保护航向，双轮同时打滑造成的距离误差仍会累积。
-    pos.rejected=(fabsf(dw-step)>.65f+.12f*fabsf(step)+4*dt*sqrtf(b) ||
-                  (fabsf(err)>.65f && err*err>16*s));
+    // 把“本帧轮差异常”和“历史航向已经漂移”分开处理。
+    // 只有本帧增量冲突时才放弃轮差。若裸 Gz 与轮差一致、扣零偏后
+    // 反而冲突，说明旧零偏值得怀疑，不能让它一直否决轮速观测。
+    float gate=.65f+.12f*fabsf(step)+4*dt*sqrtf(b);
+    uint8_t slow=fabsf(dw)<=8*dt;
+    uint8_t conflict=fabsf(dw-step)>gate;
+    uint8_t stale=slow && conflict && fabsf(dg-dw)<=.65f;
+    pos.rejected=conflict && !stale;
     if(pos.rejected){
         ref=wrap(pred);
         p=pp;c=cc;b=bb;
     }else{
-        float kb=fabsf(dw)>8*dt?0:cc/s;
+        // 本帧增量可信但累计误差过大时，保留轮式参考，重新估计零偏。
+        // 恢复初始协方差，让已收敛的滤波器重新响应。不能直接把
+        // ref 改成预测值，否则每次拒绝都会永久记下一截漂移。
+        if(slow && (stale || (fabsf(err)>.65f && err*err>16*s))){
+            bb=4.0f;
+            cc=-dt*bb;
+            pp=.01f+dt*dt*bb+.0025f*dt;
+            s=pp+r;
+        }
+        float kb=slow?cc/s:0;
         ref=wrap(ref+dw);
         step+=pp/s*err;
         bias+=kb*err;
@@ -73,6 +86,8 @@ void Pose_Update(uint32_t ms)
     if(!pos.ready || zero){
         // 重置坐标时同时建立新计数基线，保留已学到的陀螺零偏。
         pos.x=pos.y=pos.yaw=ref=c=0;p=.01f;
+        // 原点只定义坐标，保留零偏估计值，但允许新观测快速纠正旧值。
+        b=4.0f;
         pos.gap=pos.rejected=zero=0;
         pos.ready=1;pos.epoch=(pos.epoch+1)&15;
     }else if(!elapsed || elapsed>240 || errors!=(flags>>3)){

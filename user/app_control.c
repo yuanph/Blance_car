@@ -69,8 +69,13 @@ static float velocityOutput(float speed)
     float sum=pid_velocity.error_int_k_1;
     if(sum>lineBase+.10f)pid_velocity.error_int_k_1=lineBase+.10f;
     if(sum<lineBase-.10f)pid_velocity.error_int_k_1=lineBase-.10f;
-    // 沿用速度环原来的 P 和 I，前馈与速度环输出均为 m/s²，合计仍受原限幅保护。
-    output=pid_velocity.Kp*pid_velocity.last_error+pid_velocity.Ki*pid_velocity.error_int_k_1+run->accel;
+    // 前馈和持续速度误差共用原来 ±0.25 m/s² 的补偿范围，避免起步时两项叠加。
+    // 命令进入匀速后，前馈逐渐为零，仍未跟上时由位移反馈接替。积分限制不放宽。
+    float assist=run->accel+run->correction;
+    if(assist>LINE_RAMP_M_S2)assist=LINE_RAMP_M_S2;
+    if(assist< -LINE_RAMP_M_S2)assist=-LINE_RAMP_M_S2;
+    // 速度环仍为 PI。用限幅后的积分重新计算输出，最后统一执行原有的加速度限幅。
+    output=pid_velocity.Kp*pid_velocity.last_error+pid_velocity.Ki*pid_velocity.error_int_k_1+assist;
     if(output>pid_velocity.upper_limit)return pid_velocity.upper_limit;
     if(output<pid_velocity.lower_limit)return pid_velocity.lower_limit;
     return output;
