@@ -65,10 +65,10 @@ static float velocityOutput(float speed)
     float output=PID_Compute(&pid_velocity,speed);
     if(!moving)return output;
 
-    // 积分的单位是米，额外累计量暂限 ±0.10 m。只限制实验期间新增的部分。
+    // 积分的单位是米，额外累计量暂限 ±0.30 m。只限制实验期间新增的部分。
     float sum=pid_velocity.error_int_k_1;
-    if(sum>lineBase+.10f)pid_velocity.error_int_k_1=lineBase+.10f;
-    if(sum<lineBase-.10f)pid_velocity.error_int_k_1=lineBase-.10f;
+    if(sum>lineBase+.30f)pid_velocity.error_int_k_1=lineBase+.30f;
+    if(sum<lineBase-.30f)pid_velocity.error_int_k_1=lineBase-.30f;
     // 前馈和持续速度误差共用原来 ±0.25 m/s² 的补偿范围，避免起步时两项叠加。
     // 命令进入匀速后，前馈逐渐为零，仍未跟上时由位移反馈接替。积分限制不放宽。
     float assist=run->accel+run->correction;

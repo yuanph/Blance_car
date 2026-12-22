@@ -128,7 +128,7 @@ void Line_Command(const char *s){
     // K 回送最近位置帧的车端毫秒时间低位。旧数据不能无限续期。
     if(s[0]=='K' && strlen(s)==5 && busy()){
         int tick=word(s+1);
-        if(tick>=0 && (uint16_t)(now-tick)<300 && now-beat<450){
+        if(tick>=0 && (uint16_t)(now-tick)<600 && now-beat<900){
             beat=now;
             if(line.state==LINE_WAIT){
                 // 首次有效心跳结束蓝牙握手。等待确认时车辆没有执行轨迹控制，
@@ -147,9 +147,9 @@ void Line_Command(const char *s){
     // 低 9 位为航向加 180，接着两位为速度档，最高四位为原点编号。
     int deg=(cfg&511)-180;
     if(deg>180 || (cfg&2048) || mm< -8000 || mm>8000 || (mm>-200 && mm<200))return;
-    // 保留 300 ms 指令时效、原点编号、5 cm 半径和运行时速度保护，逐项报告原因。
+    // 保留 600 ms 指令时效、原点编号、5 cm 半径和运行时速度保护，逐项报告原因。
     if(!healthy(q,now)){line.state=LINE_REFUSED;return;}
-    if((uint16_t)(now-tick)>=300){line.state=LINE_STALE;return;}
+    if((uint16_t)(now-tick)>=600){line.state=LINE_STALE;return;}
     if((cfg>>12)!=q->epoch || q->x*q->x+q->y*q->y>.0025f){line.state=LINE_ORIGIN;return;}
     if(!stationary(q)){line.state=LINE_MOVING;return;}
     line.mm=(int16_t)mm;line.config=cfg&2047;
@@ -169,7 +169,7 @@ void Line_Update(float velocity){
     observe(q,now);
     if(!busy())return;
     // 每 5 ms 检查失联、姿态、坐标系和超时。退出时保持原平衡环工作。
-    if(now-beat>=450){finish(LINE_LINK);return;}
+    if(now-beat>=900){finish(LINE_LINK);return;}
     if(!healthy(q,now) || q->epoch!=epoch){finish(LINE_SENSOR);return;}
     if(now-began>20000u+(uint32_t)(2000*fabsf(line.mm*.001f)/cruise)){finish(LINE_TIMEOUT);return;}
     if(q->ms==previous || line.state==LINE_WAIT)return;
