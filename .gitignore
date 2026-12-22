@@ -1,0 +1,11 @@
+.handoff/
+.vscode/
+Objects/
+Listings/
+Logs/
+my_lib/font/
+*.log
+*.uvguix.*
+*.uvoptx
+*.csv
+**/Windows*/
