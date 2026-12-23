@@ -80,6 +80,27 @@ int main(int argc,char **argv)
             assert(fabsf(out-.037f)<1e-6f && pid_velocity.setpoint==0);
             printf("PASS stalled sign=%d before=%.6f restored=%.6f sp=%.6f\n",sign,before,out,pid_velocity.setpoint);
         }
+        // 圆弧模式超速清欠账：同样的输入，只比较 curve=0 和 curve=1 的积分差。
+        {
+            const float speeds[]={.40f,.25f,.40f},extra[]={.2f,.2f,.0005f},want[]={.0014f,0,0};
+            for(int c=0;c<3;c++){
+                float got[2];
+                for(int k=0;k<2;k++){
+                    App_Control_Reset();scenario->state=LINE_IDLE;
+                    now+=5;velocityOutput(0);pid_velocity.error_int_k_1=0;
+                    scenario->state=LINE_RUN;scenario->curve=(uint8_t)k;scenario->accel=scenario->correction=0;
+                    App_Control_SetMoveSpeed(.2f);
+                    now+=5;velocityOutput(.2f);
+                    pid_velocity.error_int_k_1=lineBase+extra[c];pid_velocity.last_error=.2f-speeds[c];
+                    now+=5;velocityOutput(speeds[c]);got[k]=pid_velocity.error_int_k_1;
+                }
+                float diff=got[0]-got[1];
+                if(c<2)assert(fabsf(diff-want[c])<1e-6f);
+                else assert(got[1]>=lineBase-.0011f && diff>=0); // 不会清到基准以下
+                printf("PASS arc drain case %d: diff=%.6f\n",c,diff);
+            }
+            scenario->state=LINE_IDLE;scenario->curve=0;
+        }
         return 0;
     }
     if(enabled==9){
@@ -138,7 +159,20 @@ int main(int argc,char **argv)
                     saved=frame; saved_fast=brief; chunks++; frames++; complete++;
                     assert((enabled>=7 ? (uint32_t)(500+(frames-1)*40-brief.tick)<40 : brief.tick==500+(frames-1)*40) && brief.seq==(uint8_t)frames);
                     if(enabled==8){
-                        assert(brief.sync[1]==(frames%5?0x61:0x62));
+                        assert(brief.sync[1]==(frames%5==0?0x62:frames%5==2?0x63:0x61));
+                        if(frames==37){
+                            // 测试桩的轮速固定为 2 和 4 rad/s。
+                            int16_t v[4];memcpy(v,(uint8_t *)&brief+8,8);
+                            // 两轮平均 3 rad/s；传感器测试桩是固定值，平均后应等于原值。
+                            assert(v[1]==300);
+                            assert(v[0]==quantize((frame.target_l+frame.target_r)*50,32767));
+                            assert(abs(v[2]-quantize(App_MPU6050_GetGx()*100,32767))<=1);
+                            assert(abs(v[3]-(-2657))<=1);
+                            assert((int8_t)((uint8_t *)&brief)[16]==quantize(frame.pwm_l,100));
+                            assert((int8_t)((uint8_t *)&brief)[17]==quantize(frame.pwm_r,100));
+                            FILE *file=fopen("motor.bin","wbx"); assert(file);
+                            fwrite(&brief,1,20,file); fclose(file);
+                        }
                         if(frames==39 || frames==40){
                             FILE *file=fopen(frames==39?"line.bin":"loop.bin","wbx"); assert(file);
                             fwrite(&brief,1,20,file); fclose(file);

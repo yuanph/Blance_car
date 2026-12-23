@@ -65,6 +65,15 @@ static float velocityOutput(float speed)
     float output=PID_Compute(&pid_velocity,speed);
     if(!moving)return output;
 
+    // 积分的单位是米，可以理解为“车比指令少走了多少路”。起步被卡住时它会越攒越大，
+    // 车一松开就猛追，实车指令 0.20 m/s 冲到过 0.28。圆弧模式超速时加快清掉多攒的部分。
+    // 0.06 是给测速抖动留的余量；5 ms 调用一次。直线模式不受影响。
+    float extra=speed-pid_velocity.setpoint-.06f;
+    if(run->curve && extra>0 && pid_velocity.error_int_k_1>lineBase){
+        pid_velocity.error_int_k_1-=2.0f*extra*.005f;
+        if(pid_velocity.error_int_k_1<lineBase)pid_velocity.error_int_k_1=lineBase;
+    }
+
     // 积分的单位是米，额外累计量暂限 ±0.30 m。只限制实验期间新增的部分。
     float sum=pid_velocity.error_int_k_1;
     if(sum>lineBase+.30f)pid_velocity.error_int_k_1=lineBase+.30f;

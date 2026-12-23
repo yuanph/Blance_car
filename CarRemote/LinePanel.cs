@@ -10,7 +10,14 @@ namespace CarRemote {
         readonly ComboBox unit=new ComboBox(),speed=new ComboBox();
         readonly Face start=new Face(),stop=new Face();
         readonly Label status=new Label(),target=new Label(),progress=new Label();
-        readonly CheckBox arc=new CheckBox();
+        readonly CheckBox arc=new CheckBox(),draw=new CheckBox();
+        readonly Face clear=new Face();
+        // 手画路线：先一包一包发点，车端回传核对无误后再发开始命令。
+        Route route;
+        bool uploading,running;
+        int sent,tries;
+        long sentAt;
+        string failure="";
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly Action<Frame> send;
         readonly Action interrupt;
@@ -18,7 +25,8 @@ namespace CarRemote {
         Position p;
         int mm,cfg,origin;
         bool accepted,allow;
-        public bool Active {get;private set;}
+        // 发送路线和行驶都算进行中：空格、切窗口、归零按钮都能中止。
+        public bool Active {get{return running || uploading;}}
         public bool Busy {get{return Active || (p!=null && p.Running);}}
         int Limit {get{return (int)Math.Round(distance.Value*(unit.SelectedIndex==0?800:1000));}}
         bool InRange {get{int m=Math.Abs(Limit);return arc.Checked?m>=400 && m<=2000:m>=200 && m<=8000;}}
@@ -28,7 +36,9 @@ namespace CarRemote {
         public LinePanel(Action<Frame> output,Action cancel){
             send=output;interrupt=cancel;
             BackColor=Color.White;ForeColor=Color.FromArgb(21,43,60);
-            Add(arc,"走 1/4 圆弧（距离填半径，正左负右）",16,12,356,25);
+            Add(arc,"1/4 圆弧（半径，正左负右）",16,12,220,25);
+            Add(draw,"走画的线",250,12,122,25);
+            Add(clear,"清除画线",282,45,84,31);clear.BackColor=Remote.Teal;clear.ForeColor=Color.White;
             Add(new Label(),"距离",16,49,50,26);Add(distance,"3",74,46,112,29);
             distance.DecimalPlaces=2;distance.Minimum=-10;distance.Maximum=10;distance.Value=3;distance.Increment=.25M;
             Add(unit,"",191,46,78,28);unit.DropDownStyle=ComboBoxStyle.DropDownList;
@@ -44,26 +54,56 @@ namespace CarRemote {
             start.BackColor=Remote.Teal;stop.BackColor=Color.Firebrick;start.ForeColor=stop.ForeColor=Color.White;
             Add(new Label(),"先按车身键平衡，站稳后在右侧设原点。\n空格或切出窗口中止。归零仍保持平衡。",16,273,355,53);
             start.Click+=(s,e)=>BeginTrial();
-            arc.CheckedChanged+=(s,e)=>{if(arc.Checked){unit.SelectedIndex=0;distance.Value=1;}Sync();};
+            arc.CheckedChanged+=(s,e)=>{if(arc.Checked){draw.Checked=false;unit.SelectedIndex=0;distance.Value=1;}Sync();};
+            draw.CheckedChanged+=(s,e)=>{if(draw.Checked){arc.Checked=false;if(speed.SelectedIndex<2)speed.SelectedIndex=2;}failure="";Sync();};
+            clear.Click+=(s,e)=>{DrawnPath.Current=null;failure="";Sync();};
             distance.ValueChanged+=(s,e)=>Sync();
             stop.Click+=(s,e)=>interrupt();
             Sync();
         }
         internal void BeginTrial(){
                 if(!start.Enabled || p==null || clock.ElapsedMilliseconds-received>250)return;
+                failure="";DrawnPath.Following=null;
+                if(draw.Checked){
+                    route=DrawnPath.Current;
+                    if(route==null)return;
+                    mm=route.Count;cfg=route.Heading+180+(speed.SelectedIndex<<9);origin=p.Origin;
+                    Position.ArcMode=false;
+                    uploading=true;sent=0;tries=0;SendChunk();Sync();
+                    return;
+                }
                 mm=Limit;cfg=(int)heading.Value+180+(speed.SelectedIndex<<9);origin=p.Origin;
                 Position.ArcMode=arc.Checked;
-                Active=true;accepted=false;started=clock.ElapsedMilliseconds;next=0;
+                running=true;accepted=false;started=clock.ElapsedMilliseconds;next=0;
                 send(Frame.StartLine(mm,cfg|(arc.Checked?2048:0),origin,p.Ms));Sync();
         }
-        public void Reset(){Active=false;p=null;allow=false;Sync();}
-        public void Cancel(){Active=false;Sync();}
+        void SendChunk(){sentAt=clock.ElapsedMilliseconds;send(new Frame(route.Chunk(sent)));}
+        // 车端每收到一包就回报点数和校验值；对上了才发下一包。
+        void Upload(long now){
+            int expected=Math.Min(sent+2,route.Count);
+            if(p.State==0 && p.Mm==expected && p.Config==route.Sum(expected)){
+                sent=expected;tries=0;
+                if(sent<route.Count){SendChunk();return;}
+                uploading=false;running=true;accepted=false;started=now;next=0;
+                DrawnPath.Following=route.Fresh();
+                send(Frame.StartLine(mm,cfg|2048,origin,p.Ms));
+            }else if(now-sentAt>600){
+                if(++tries>5){failure="路线发送失败，请确认小车已烧录新固件";interrupt();return;}
+                SendChunk();
+            }
+        }
+        public void Reset(){running=uploading=false;p=null;allow=false;Sync();}
+        public void Cancel(){running=uploading=false;Sync();}
         void Sync(){
             bool fresh=p!=null && clock.ElapsedMilliseconds-received<250;
             bool editable=allow && !Busy;
-            arc.Enabled=unit.Enabled=speed.Enabled=distance.Enabled=heading.Enabled=editable;
+            arc.Enabled=draw.Enabled=speed.Enabled=editable;
+            unit.Enabled=distance.Enabled=heading.Enabled=editable && !draw.Checked;
+            DrawnPath.Enabled=draw.Checked;DrawnPath.Editable=draw.Checked && editable;
+            Route drawn=DrawnPath.Current;
+            clear.Visible=draw.Checked;clear.Enabled=editable && drawn!=null;
             stop.Enabled=Busy;
-            bool range=InRange;
+            bool range=draw.Checked?drawn!=null:InRange;
             start.Enabled=editable && fresh && p.Ready && !p.Gap && (p.Flags&1)!=0 &&
                 range && p.X*p.X+p.Y*p.Y<=.0025;
             double a=(double)heading.Value*Math.PI/180;
@@ -72,9 +112,14 @@ namespace CarRemote {
             double ey=arc.Checked?r*Math.Sin(a)+r*side*Math.Cos(a):Limit*.001*Math.Sin(a);
             target.Text=range?String.Format("目标 ({0:F3}, {1:F3}) m   {2:F3} 格   {3:F2} m/s",ex,ey,Math.Abs(Limit)/800.0,(speed.SelectedIndex+1)*.05):
                 arc.Checked?"半径需在 0.40 至 2.00 m 内":"距离绝对值需在 0.20 至 8.00 m 内";
+            if(draw.Checked)target.Text=drawn==null?"在右图上从中心红点按住鼠标画线":
+                String.Format("路线 {0:F2} m（{1:F2} 格）  起步朝 {2}°  {3:F2} m/s",drawn.Length,drawn.Length/Position.Tile,drawn.Heading,(speed.SelectedIndex+1)*.05);
             status.Text=!fresh?"等待新位置帧":Active && !accepted?"正在核对车端目标":!p.Ready?"等待校准":p.Gap?"漏采，请重新设原点":
                 p.Slow && p.Running?"推进较慢 · 仍在行驶":p.State>=Names.Length?"未知状态":p.Arc && p.State==3?"圆弧行驶":(p.Flags&1)==0?"电机未启用":!p.Running && p.State!=5 && p.X*p.X+p.Y*p.Y>.0025?"请在右侧设原点":Names[p.State];
-            progress.Text=p!=null && p.Mm!=0?String.Format("剩余 {0:F3} m     {2} {1:F3} m",p.Remaining,p.Cross,p.Arc?"偏离圆弧":"横偏"):"航向相对原点，左转为正";
+            if(p!=null && p.Running && p.Route!=null && p.State==3)status.Text=p.Slow?"推进较慢 · 仍在行驶":"沿画线行驶";
+            progress.Text=p!=null && p.Mm!=0 && p.State!=0?String.Format("剩余 {0:F3} m     {2} {1:F3} m",p.Remaining,p.Cross,p.Route!=null?"偏离画线":p.Arc?"偏离圆弧":"横偏"):"航向相对原点，左转为正";
+            if(uploading)status.Text=String.Format("正在发送路线 {0}/{1}",sent,route.Count);
+            else if(failure!="" && !Busy)status.Text=failure;
         }
         public void UpdateData(Position[] points,bool permitted,bool alarm){
             allow=permitted && !alarm;
@@ -87,10 +132,13 @@ namespace CarRemote {
                 if(alarm || p==null || now-received>300 || p.Origin!=origin || !p.Ready || p.Gap || (p.Flags&1)==0){
                     interrupt();return;
                 }
-                if(p.Running && p.Mm==mm && p.Config==cfg){
+                if(uploading){
+                    if(p.Running){interrupt();return;}
+                    Upload(now);
+                }else if(p.Running && p.Mm==mm && p.Config==cfg){
                     accepted=true;
                     if(now>=next){next=now+100;send(new Frame("K"+(p.Ms&65535).ToString("X4")+"\n"));}
-                }else if(accepted && !p.Running)Active=false;
+                }else if(accepted && !p.Running)running=false;
                 else if(p.Running || now-started>650){interrupt();return;}
             }
             Sync();

@@ -69,8 +69,8 @@ void App_Rc_proc(void)
         lineReceived = 0;
         // 开启中断
         __enable_irq();
-        // L 为定距请求，K 为实验心跳。遥控、切换模式和重设原点都先退出自动行驶。
-        if(procBuf[0]=='L' || procBuf[0]=='K'){Line_Command(procBuf);return;}
+        // L 为定距请求，K 为实验心跳，P 为手画路线的点。遥控、切换模式和重设原点都先退出自动行驶。
+        if(procBuf[0]=='L' || procBuf[0]=='K' || procBuf[0]=='P'){Line_Command(procBuf);return;}
         Line_Stop();
         // 仅重置里程计的坐标系，不改变遥控和电机状态。
         if(strcmp(procBuf,"pose zero")==0){Line_Clear();Pose_Zero();return;}

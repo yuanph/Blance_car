@@ -126,6 +126,15 @@ namespace CarRemote
             var loop=File.ReadAllLines(Path.Combine(dir,"line_test",lr.FileName.Replace("line_","loop_")));
             Check(loop.Length==2 && loop[1].Contains(",0.200,0.096,") && loop[1].Split(',').Length==11,"loop CSV");
             report.WriteLine("PASS loop CSV speed_sp=0.200 speed=0.096");
+            var motorDir=Path.Combine(dir,"motor_test");
+            var mr=new Recorder(motorDir);
+            mr.Receive(File.ReadAllBytes(Path.Combine(dir,"motor.bin")));mr.Dispose();
+            Check(mr.Finished(3000),"motor file closed");
+            var motorFiles=Directory.GetFiles(motorDir,"motor_*.csv");
+            Check(motorFiles.Length==1,"motor file");
+            var motor=File.ReadAllLines(motorFiles[0]);
+            Check(motor.Length==2 && motor[1].Split(',').Length==12 && motor[1].Contains(",3.00,") && motor[1].Contains(",-26.57,") && mr.DrainPose().Length==0,"motor CSV");
+            report.WriteLine("PASS motor CSV wheel=3.00 rad/s, accel pitch=-26.57, no position added");
             var points=lr.DrainPose();
             Check(points.Length==2 && points[1].State==5 && points[1].Heading==0 && points[1].Mm==2400,"line payload");
             Check(dataLine.Length==3 && dataLine[0].Split(',').Length==25 && dataLine[1].Split(',').Length==25 && dataLine[2].Split(',').Length==25,"line columns");
@@ -480,6 +489,7 @@ namespace CarRemote
                             }
                             form.Hide();
                         }
+                        RouteChecks.Run(report.WriteLine);
                         report.WriteLine("PASS offline UI render");
                         return 0;
                     }

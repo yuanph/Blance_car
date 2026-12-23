@@ -16,6 +16,8 @@ namespace CarRemote
         public Position Location;
         public YawPoint Point;
         public string YawRow;
+        public bool MotorRow; // 本行是电机诊断帧
+        public const string MotorHeader="utc,seq,board_ms,state,motor,imu_valid,target_rad_s,wheel_rad_s,gyro_avg_deg_s,accel_pitch_avg_deg,pwm_L_pct,pwm_R_pct";
         void Sample(bool raw,int seq,uint tick,double l,double r,double z,double initial)
         {
             Point=filter.Step(raw,tick,Flags,l,r,z,initial);
@@ -65,13 +67,13 @@ namespace CarRemote
             foreach(byte b in data)
             {
                 window=((window<<8)|b)&0xffffff;
-                if(window==0xa55a01 || ((window&65535)>=0xa55b && (window&65535)<=0xa562)) Headers++;
+                if(window==0xa55a01 || ((window&65535)>=0xa55b && (window&65535)<=0xa563)) Headers++;
                 if(used==0 && b!=0xa5) continue;
                 buf[used++]=b;
                 // A damaged full frame can contain several good short frames.
                 while(used>=2)
                 {
-                    bool fast=buf[1]==0x62 || buf[1]==0x61 || buf[1]==0x60 || buf[1]==0x5f || buf[1]==0x5e || buf[1]==0x5d || buf[1]==0x5b || buf[1]==0x5c;
+                    bool fast=buf[1]==0x63 || buf[1]==0x62 || buf[1]==0x61 || buf[1]==0x60 || buf[1]==0x5f || buf[1]==0x5e || buf[1]==0x5d || buf[1]==0x5b || buf[1]==0x5c;
                     if(!fast && (buf[1]!=0x5a || (used>=3 && buf[2]!=1))) { Discard(1); continue; }
                     int size=fast?20:Size;
                     if(used<size) break;
@@ -102,7 +104,18 @@ namespace CarRemote
             previous=seq; lastTick=tick;
             Mode=fast ? StreamMode.Fast : StreamMode.Full;
             Flags=buf[3];
-            Point=null; YawRow=null; Comparison=null;
+            Point=null; YawRow=null; Comparison=null; MotorRow=false;
+            if(buf[1]==0x63){
+                filter.Break();Mode=StreamMode.Line;Location=null;MotorRow=true;
+                Frames++;
+                output(String.Format(CultureInfo.InvariantCulture,
+                    "{0:O},{1},{2},{3},{4},{5},{6:F2},{7:F2},{8:F2},{9:F2},{10},{11}",
+                    DateTime.UtcNow,seq,tick,Flags>>4,Flags&1,(Flags>>1)&1,
+                    BitConverter.ToInt16(buf,8)*.01,BitConverter.ToInt16(buf,10)*.01,
+                    BitConverter.ToInt16(buf,12)*.01,BitConverter.ToInt16(buf,14)*.01,
+                    unchecked((sbyte)buf[16]),unchecked((sbyte)buf[17])));
+                return;
+            }
             if(buf[1]==0x62){
                 filter.Break();Mode=StreamMode.Line;Location=null;
                 output(String.Format(CultureInfo.InvariantCulture,
@@ -336,7 +349,7 @@ namespace CarRemote
         }
         void Consume()
         {
-            StreamWriter full=null,fast=null,wheel=null,track=null,yaw=null,pose=null,lineLog=null,loopLog=null,pitchLog=null;
+            StreamWriter full=null,fast=null,wheel=null,track=null,yaw=null,pose=null,lineLog=null,loopLog=null,motorLog=null,pitchLog=null;
             try
             {
                 Directory.CreateDirectory(directory);
@@ -368,6 +381,10 @@ namespace CarRemote
                                 if(decoder.Mode==StreamMode.Pose || decoder.Mode==StreamMode.Line){
                                     bool trial=decoder.Mode==StreamMode.Line;
                                     // 诊断帧没有位置，不能当成一帧新的位置给心跳续期。
+                                    if(trial && decoder.MotorRow){
+                                        if(motorLog==null)motorLog=Open("motor_"+suffix,Decoder.MotorHeader);
+                                        motorLog.WriteLine(row);motorLog.Flush();return;
+                                    }
                                     if(trial && decoder.Location==null){
                                         if(loopLog==null)loopLog=Open("loop_"+suffix,"utc,seq,board_ms,state,motor,imu_valid,speed_sp_m_s,speed_m_s,speed_integral_m,pitch_sp_deg,pitch_deg");
                                         loopLog.WriteLine(row);loopLog.Flush();return;
@@ -439,7 +456,7 @@ namespace CarRemote
             catch(Exception e) { Detail=e.Message; failure="记录失败"; }
             finally
             {
-                foreach(var file in new[]{full,fast,wheel,track,yaw,pose,lineLog,loopLog,pitchLog})
+                foreach(var file in new[]{full,fast,wheel,track,yaw,pose,lineLog,loopLog,motorLog,pitchLog})
                     if(file!=null) try {file.Dispose();} catch(IOException e) {Detail=e.Message; failure="保存失败";}
             }
         }

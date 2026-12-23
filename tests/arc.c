@@ -39,7 +39,7 @@ static int drive_car(Car *c,float mm,float deg,float turnGain,float delay,int st
         if(q.yaw< -180)q.yaw+=360;
         if(heartbeat || k<100){sprintf(msg,"K%04X",t&65535);Line_Command(msg);}
         Line_Update(c->v+noise(.1f));
-        assert(fabsf(turn)<=3.0001f && move>=-.0001f && move<=.2001f);
+        assert(fabsf(turn)<=TURN_CMD_MAX+.0001f && move>=-.0001f && move<=.2001f);
         c->wait=move>0?c->wait+.04f:0;
         float goal=(!stuck && c->wait>delay)?move:0;
         c->v+=(goal-c->v)*.04f/.6f;

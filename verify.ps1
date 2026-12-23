@@ -19,6 +19,10 @@ gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/arc.c -o arc.exe
 if($LASTEXITCODE){throw "arc compile"}
 .\arc.exe
 if($LASTEXITCODE){throw "arc test"}
+gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/draw.c -o draw.exe
+if($LASTEXITCODE){throw "draw compile"}
+.\draw.exe
+if($LASTEXITCODE){throw "draw test"}
 gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/pose.c -o pose.exe
 if($LASTEXITCODE){throw "pose compile"}
 .\pose.exe

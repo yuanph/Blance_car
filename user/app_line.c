@@ -23,8 +23,13 @@ static uint8_t watching;
 #define ARC_FLAG 2048
 // 实车转向速度约为指令的 30%（旧记录实测 0.30，按代码推算 0.29），圆弧模式按此放大指令。
 #define TURN_SCALE 3.5f
+#define TURN_CMD_MAX 4.6f // 放大后的转向指令上限（手动遥控最大为 15）
 static uint8_t curve;
 static float length,reached; // 本次路线长度；停滞检查用的已走路程
+// 手画路线：电脑先分包上传点，再用 L 命令启动。点直接存在 app_path 里。
+static uint8_t uploaded;   // 已收到的点数
+static uint16_t uploadSum; // 已收到点的校验值，回传给电脑核对
+static float lastX,lastY;
 const LineInfo *Line_Read(void){return &line;}
 static int busy(void){return line.state>=LINE_WAIT && line.state<=LINE_SETTLE;}
 static float clamp(float x,float m){return x>m?m:x< -m?-m:x;}
@@ -40,7 +45,7 @@ void Line_Stop(void){if(busy())finish(LINE_CANCEL);}
 typedef struct {float x,y,command;uint32_t ms;} SampleXY;
 static SampleXY history[9];
 static uint8_t count,head,historyEpoch;
-void Line_Clear(void){Line_Stop();memset(&line,0,sizeof(line));count=head=0;}
+void Line_Clear(void){Line_Stop();memset(&line,0,sizeof(line));count=head=0;uploaded=0;}
 static void observe(const Pose *q,uint32_t now){
     if(!App_Motor_IsRequested() || !q->ready || q->gap || now-q->ms>120 ||
        !Pitch_Read()->ready || !App_MPU6050_SampleValid()){
@@ -108,7 +113,7 @@ static void drive(float target,float dt){
 static void buildArc(float radius){
     float side=radius>0?1.0f:-1.0f,r=fabsf(radius);
     int steps=(int)(r*1.5707963f/.08f)+1;
-    Path_Clear();
+    Path_Clear();uploaded=0; // 圆弧会覆盖手画路线
     for(int i=0;i<=steps;i++){
         float a=1.5707963f*i/steps;
         float fx=r*sinf(a),fy=side*r*(1-cosf(a));
@@ -144,7 +149,7 @@ static void curveUpdate(const Pose *q,uint32_t now,float dt){
     // 位移补偿沿当前车头方向计算。
     ux=cosf(q->yaw*.01745329252f);uy=sinf(q->yaw*.01745329252f);
     drive(cmd.v,dt);
-    App_Control_SetTurnSpeed(clamp(cmd.turn*TURN_SCALE,3.0f));
+    App_Control_SetTurnSpeed(clamp(cmd.turn*TURN_SCALE,TURN_CMD_MAX));
 }
 
 static int stationary(const Pose *q){
@@ -167,9 +172,9 @@ static int stationary(const Pose *q){
 
 
 // 只接受固定长度大写十六进制指令，防止半包或参数溢出启动实验。
-static int word(const char *s){
+static int hex(const char *s,int digits){
     int n=0;
-    for(int i=0;i<4;i++){
+    for(int i=0;i<digits;i++){
         int d=s[i];
         if(d>='0'&&d<='9')d-='0';
         else if(d>='A'&&d<='F')d=d-'A'+10;
@@ -178,13 +183,44 @@ static int word(const char *s){
     }
     return n;
 }
-static uint16_t crc16(const char *s){
-    uint16_t crc=65535;
-    for(int i=0;i<13;i++){
-        crc^=(uint16_t)s[i]<<8;
-        for(int j=0;j<8;j++)crc=(uint16_t)((crc<<1)^((crc&32768)?0x1021:0));
-    }
+static int word(const char *s){return hex(s,4);}
+static uint16_t crcByte(uint16_t crc,uint8_t b){
+    crc^=(uint16_t)b<<8;
+    for(int j=0;j<8;j++)crc=(uint16_t)((crc<<1)^((crc&32768)?0x1021:0));
     return crc;
+}
+static uint16_t crcText(const char *s,int n){
+    uint16_t crc=65535;
+    for(int i=0;i<n;i++)crc=crcByte(crc,(uint8_t)s[i]);
+    return crc;
+}
+static uint16_t crc16(const char *s){return crcText(s,13);}
+// 上传包：P + 首点序号(2) + 两个点 + CRC(4)，共 19 个字符。
+// 每点为 x、y 各 3 位十六进制，单位厘米，12 位补码；800800 表示本包没有第二个点。
+static void upload(const char *s){
+    if(busy() || strlen(s)!=19)return;
+    int index=hex(s+1,2);
+    if(index<0 || hex(s+15,4)!=crcText(s,15))return;
+    if(index==0){Path_Clear();uploaded=0;uploadSum=65535;}
+    else if(index!=uploaded)return; // 重发的旧包或跳号的包都不处理
+    for(int k=0;k<2;k++){
+        int x=hex(s+3+6*k,3),y=hex(s+6+6*k,3);
+        if(x<0 || y<0)return;
+        if(x==0x800 && y==0x800)break;
+        if(x>=0x800)x-=0x1000;
+        if(y>=0x800)y-=0x1000;
+        float fx=x*.01f,fy=y*.01f;
+        // 第一个点必须是原点；相邻点最多相距 25 cm。
+        if(!uploaded){if(x || y)return;}
+        else if((fx-lastX)*(fx-lastX)+(fy-lastY)*(fy-lastY)>.0625f)return;
+        if(!Path_Add(fx,fy))return;
+        lastX=fx;lastY=fy;uploaded++;
+        uploadSum=crcByte(uploadSum,(uint8_t)x);uploadSum=crcByte(uploadSum,(uint8_t)((uint16_t)x>>8));
+        uploadSum=crcByte(uploadSum,(uint8_t)y);uploadSum=crcByte(uploadSum,(uint8_t)((uint16_t)y>>8));
+    }
+    // 借用回传帧里的目标字段报告进度：状态为待命，距离=点数，配置=校验值。
+    line.state=LINE_IDLE;line.slow=line.curve=0;
+    line.mm=uploaded;line.config=uploadSum&2047;
 }
 static int healthy(const Pose *q,uint32_t now){
     return App_Motor_IsRequested() && Pitch_Read()->ready && App_MPU6050_SampleValid()
@@ -209,6 +245,7 @@ void Line_Command(const char *s){
         }
         return;
     }
+    if(s[0]=='P'){upload(s);return;}
     if(busy() || s[0]!='L' || strlen(s)!=17 || word(s+13)!=crc16(s))return;
     int dist=word(s+1),cfg=word(s+5),tick=word(s+9);
     if(dist<0 || cfg<0 || tick<0)return;
@@ -217,21 +254,32 @@ void Line_Command(const char *s){
     int deg=(cfg&511)-180;
     int arc=(cfg&ARC_FLAG)!=0;
     int most=arc?2000:8000,least=arc?400:200; // 圆弧半径限 0.4 到 2.0 m
-    if(deg>180 || mm< -most || mm>most || (mm>-least && mm<least))return;
+    // 带圆弧标志且距离字段是 2 到 128 时，表示走手画路线，这个数是点数。
+    int path=arc && mm>=2 && mm<=PATH_MAX;
+    if(deg>180 || (!path && (mm< -most || mm>most || (mm>-least && mm<least))))return;
     // 保留 600 ms 指令时效、原点编号、5 cm 半径和运行时速度保护，逐项报告原因。
     if(!healthy(q,now)){line.state=LINE_REFUSED;return;}
     if((uint16_t)(now-tick)>=600){line.state=LINE_STALE;return;}
     if((cfg>>12)!=q->epoch || q->x*q->x+q->y*q->y>.0025f){line.state=LINE_ORIGIN;return;}
     if(!stationary(q)){line.state=LINE_MOVING;return;}
+    if(path && mm!=uploaded){line.state=LINE_REFUSED;return;}
     line.mm=(int16_t)mm;line.config=cfg&2047;
     epoch=q->epoch;
     heading=(float)deg;
     ux=cosf(heading*.01745329252f);uy=sinf(heading*.01745329252f);
     cruise=.05f*(1+((cfg>>9)&3));
     began=beat=progressTime=now;previous=q->ms;stable=0;
-    curve=(uint8_t)arc;
+    curve=(uint8_t)arc;line.curve=curve;
     length=fabsf(mm*.001f);
-    if(curve)buildArc(mm*.001f);
+    if(path){
+        length=Path_Length();Path_Start(cruise);
+        // 起步方向和车头相差不超过 60 度：不原地对准，直接边走边拐上路线。
+        float off=heading-q->yaw;
+        if(off>180)off-=360;
+        if(off< -180)off+=360;
+        if(fabsf(off)<=60){heading=q->yaw;ux=cosf(heading*.01745329252f);uy=sinf(heading*.01745329252f);}
+    }
+    else if(curve)buildArc(mm*.001f);
     best=fabsf(mm*.001f);
     // 收到开始命令先归零，只有电脑收到参数回显并返回心跳才允许运动。
     finish(LINE_WAIT);

@@ -34,6 +34,9 @@ static enum { IDLE, REQUEST, HAVE_MOTOR, COLLECT, PACK_MOTION, PACK_TARGETS, PAC
 static uint32_t last_request, last_motor, last_control, started;
 static uint16_t sequence, skipped, control_max, cursor, crc;
 static uint8_t motor_max, dma_errors;
+// 两次电机诊断帧之间的传感器累加值。每个控制周期 (5 ms) 记一次，发帧时取平均。
+static float sum_gyro, sum_acc;
+static uint16_t sum_count;
 
 void App_Telemetry_SetFast(uint8_t mode)
 {
@@ -78,6 +81,11 @@ TelemetryFrame *App_Telemetry_Control(uint32_t now_us)
     last_control = now_us;
     if (gap > 65535) gap=65535;
     if (gap > control_max) control_max=(uint16_t)gap;
+    // 只读取已经算好的值，不影响控制。超过 1 秒没发帧就重新累加。
+    if (sum_count>=200) { sum_gyro=sum_acc=0; sum_count=0; }
+    sum_gyro+=App_MPU6050_GetGx();
+    sum_acc+=App_MPU6050_GetAccelPitch();
+    ++sum_count;
     if (state != HAVE_MOTOR) return NULL;
     frame.tick_ms = GetTick();
     frame.control_us=(uint16_t)gap;
@@ -121,6 +129,25 @@ static void collect(void)
             values[3]=quantize(frame.angle_sp*5729.57795f,32767);
             values[4]=quantize(frame.pitch*100,32767);
             memcpy((uint8_t *)&brief+8,values,10);
+            state=CHECKSUM;return;
+        }
+        // A5 63：直线实验的电机和姿态诊断帧，用来查“给了速度指令却停着不动”。
+        // 两轮平均的目标和实际转速（0.01 rad/s）；约 0.2 秒内的平均值：陀螺仪俯仰角速度
+        // （0.01°/s）和加速度计算出的倾角（0.01°）；左右 PWM（百分比，有符号一字节）。
+        if(fast==7 && frame.sequence%5==2){
+            int16_t values[4];
+            uint8_t *dst=(uint8_t *)&brief;
+            brief.sync[1]=0x63;brief.seq=(uint8_t)frame.sequence;brief.tick=frame.tick_ms;
+            brief.flags=(frame.flags&3)|(Line_Read()->state<<4);
+            float n=sum_count?(float)sum_count:1.0f;
+            values[0]=quantize((frame.target_l+frame.target_r)*50,32767);
+            values[1]=quantize((frame.motor_l+frame.motor_r)*50,32767);
+            values[2]=quantize(sum_gyro/n*100,32767);
+            values[3]=quantize(sum_acc/n*100,32767);
+            sum_gyro=sum_acc=0;sum_count=0;
+            memcpy(dst+8,values,8);
+            dst[16]=(uint8_t)quantize(frame.pwm_l,100);
+            dst[17]=(uint8_t)quantize(frame.pwm_r,100);
             state=CHECKSUM;return;
         }
         // A5 60：绝对坐标按小端 float 米发送，航向为有符号百分之一度。

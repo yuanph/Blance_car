@@ -171,7 +171,7 @@ namespace CarRemote
             speedLabel=Put(right,"",205,50,159,27,17,Teal,true,true);
             Put(right,"左右转向",18,112,170,25,14,Ink,true);
             turnLabel=Put(right,"",205,111,159,27,17,Teal,true,true);
-            Slider(right,speed,78,15); Slider(right,turn,139,8); RefreshLevels();
+            Slider(right,speed,78,30); Slider(right,turn,139,8); RefreshLevels();
             Put(right,"速度目标",18,174,150,24,13,Muted);
             Put(right,"转向目标",198,174,156,24,13,Muted);
             moveValue=Put(right,"0.000 m/s",18,197,174,31,18,Ink,true);
