@@ -67,9 +67,9 @@ int main(int argc,char **argv)
             float a=velocityOutput(0);
             assert(fabsf(a-(.037f+sign*(.015f+.000025f+.0625f)))<1e-6f);
             scenario->accel=0;App_Control_SetMoveSpeed(.10f*sign);
-            for(int j=0;j<600;j++){now+=5;velocityOutput(0);}
+            for(int j=0;j<800;j++){now+=5;velocityOutput(0);}
             float before=pid_velocity.error_int_k_1;
-            assert(fabsf(before-(.037f+.1f*sign))<1e-6f);
+            assert(fabsf(before-(.037f+.3f*sign))<1e-6f);
             scenario->accel=.2f*sign;scenario->correction=.2f*sign;
             now+=5;
             float capped=velocityOutput(0);

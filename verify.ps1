@@ -15,11 +15,15 @@ gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/line.c -o line.exe
 if($LASTEXITCODE){throw "line compile"}
 .\line.exe
 if($LASTEXITCODE){throw "line test"}
+gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/arc.c -o arc.exe
+if($LASTEXITCODE){throw "arc compile"}
+.\arc.exe
+if($LASTEXITCODE){throw "arc test"}
 gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/pose.c -o pose.exe
 if($LASTEXITCODE){throw "pose compile"}
 .\pose.exe
 if($LASTEXITCODE){throw "pose test"}
-gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/replay.c ../user/app_line.c ../user/app_pose.c ../user/app_motor.c ../user/app_pitch.c ../my_lib/pid.c ../my_lib/qmath.c -o replay.exe
+gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/replay.c ../user/app_line.c ../user/app_path.c ../user/app_pose.c ../user/app_motor.c ../user/app_pitch.c ../my_lib/pid.c ../my_lib/qmath.c -o replay.exe
 if($LASTEXITCODE){throw 'C build failed'}
 gcc -O2 -std=c99 -I../tests -I../user -I../my_lib ../tests/pitch.c ../my_lib/qmath.c -o pitch.exe
 if($LASTEXITCODE){throw 'Pitch test compile failed'}

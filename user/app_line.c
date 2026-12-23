@@ -1,4 +1,5 @@
 #include "app_line.h"
+#include "app_path.h"
 #include "app_pose.h"
 #include "app_motor.h"
 #include "app_control.h"
@@ -18,6 +19,12 @@ static uint8_t epoch;
 static float best,windowError;
 static uint32_t windowStart;
 static uint8_t watching;
+// 圆弧模式：命令配置位 11 置 1。距离字段此时是半径（毫米），正数左转，负数右转。
+#define ARC_FLAG 2048
+// 实车转向速度约为指令的 30%（旧记录实测 0.30，按代码推算 0.29），圆弧模式按此放大指令。
+#define TURN_SCALE 3.5f
+static uint8_t curve;
+static float length,reached; // 本次路线长度；停滞检查用的已走路程
 const LineInfo *Line_Read(void){return &line;}
 static int busy(void){return line.state>=LINE_WAIT && line.state<=LINE_SETTLE;}
 static float clamp(float x,float m){return x>m?m:x< -m?-m:x;}
@@ -76,6 +83,68 @@ static float approachSpeed(float error)
     float d=fabsf(error),delaySpeed=ramp*brakeDelay;
     float limit=2*ramp*d/(sqrtf(delaySpeed*delaySpeed+2*ramp*d)+delaySpeed);
     return clamp(clamp(error*1.1f,limit),cruise);
+}
+
+static int stationary(const Pose *q);
+// 速度斜坡、前馈和位移补偿。直线和圆弧共用，改完目标速度后下发。
+static void drive(float target,float dt){
+    // 用速度斜坡的斜率预估需要的加速度，正反向都有效。通过 120 ms 低通平滑起步和制动。
+    // 只对指令做差分，不对带噪声的编码器速度求导。上下限沿用原来的 0.25 m/s²。
+    float dv=clamp(target-v,ramp*dt);
+    line.accel+=(dv/dt-line.accel)*dt/(.12f+dt);
+    v+=dv;
+    // 低通平滑补偿，制动时防止此前的起步补偿抵消减速指令。
+    float wanted=trackingCorrection(v);
+    if(wanted*dv<0)wanted=0;
+    line.correction+=(wanted-line.correction)*dt/(.12f+dt);
+    // 限制旧补偿的消退速率，避免速度目标稍有抖动就让俯仰指令跳变。
+    // 制动时朝旧方向的残余补偿最多抵消本周期前馈，不允许把减速变为额外加速。
+    if(line.correction*line.accel<0 && line.accel*dv>0)
+        line.correction=clamp(line.correction,fabsf(line.accel));
+    App_Control_SetMoveSpeed(v);
+}
+
+// 四分之一圆，起点在原点，起始方向为 heading。
+static void buildArc(float radius){
+    float side=radius>0?1.0f:-1.0f,r=fabsf(radius);
+    int steps=(int)(r*1.5707963f/.08f)+1;
+    Path_Clear();
+    for(int i=0;i<=steps;i++){
+        float a=1.5707963f*i/steps;
+        float fx=r*sinf(a),fy=side*r*(1-cosf(a));
+        Path_Add(fx*ux-fy*uy,fx*uy+fy*ux);
+    }
+    length=Path_Length();
+    Path_Start(cruise);
+}
+
+// 最近约 0.3 秒轮轴沿车头方向的实际速度。用位置算，比编码器瞬时速度平稳。
+static float axleSpeed(const Pose *q){
+    if(count<9)return 0;
+    const SampleXY *last=&history[head],*first=&history[(head+1)%9];
+    float a=q->yaw*.01745329252f;
+    return ((last->x-first->x)*cosf(a)+(last->y-first->y)*sinf(a))/((last->ms-first->ms)*.001f);
+}
+static void curveUpdate(const Pose *q,uint32_t now,float dt){
+    PathCmd cmd=Path_Step(q->x,q->y,q->yaw,axleSpeed(q));
+    if(cmd.state==PATH_LOST){finish(LINE_DEVIATION);return;}
+    if(cmd.state==PATH_DONE){
+        line.state=LINE_SETTLE;
+        // 按位置判断是否停稳。瞬时速度在平衡时常有 0.1 m/s 的跳动。
+        if(fabsf(v)>.005f || !stationary(q))stable=0;
+        else if(!stable)stable=now;
+        else if(now-stable>=600){finish(LINE_DONE);return;}
+    }else{
+        line.state=LINE_RUN;
+        if(Path_Progress()>reached+.02f){reached=Path_Progress();progressTime=now;}
+        line.slow=now-progressTime>3000;
+        // 8 秒没有向前进展：卡住、打滑或原地打转，一律停止。
+        if(now-progressTime>8000){finish(LINE_STALLED);return;}
+    }
+    // 位移补偿沿当前车头方向计算。
+    ux=cosf(q->yaw*.01745329252f);uy=sinf(q->yaw*.01745329252f);
+    drive(cmd.v,dt);
+    App_Control_SetTurnSpeed(clamp(cmd.turn*TURN_SCALE,3.0f));
 }
 
 static int stationary(const Pose *q){
@@ -146,7 +215,9 @@ void Line_Command(const char *s){
     int mm=(int16_t)dist;
     // 低 9 位为航向加 180，接着两位为速度档，最高四位为原点编号。
     int deg=(cfg&511)-180;
-    if(deg>180 || (cfg&2048) || mm< -8000 || mm>8000 || (mm>-200 && mm<200))return;
+    int arc=(cfg&ARC_FLAG)!=0;
+    int most=arc?2000:8000,least=arc?400:200; // 圆弧半径限 0.4 到 2.0 m
+    if(deg>180 || mm< -most || mm>most || (mm>-least && mm<least))return;
     // 保留 600 ms 指令时效、原点编号、5 cm 半径和运行时速度保护，逐项报告原因。
     if(!healthy(q,now)){line.state=LINE_REFUSED;return;}
     if((uint16_t)(now-tick)>=600){line.state=LINE_STALE;return;}
@@ -158,6 +229,9 @@ void Line_Command(const char *s){
     ux=cosf(heading*.01745329252f);uy=sinf(heading*.01745329252f);
     cruise=.05f*(1+((cfg>>9)&3));
     began=beat=progressTime=now;previous=q->ms;stable=0;
+    curve=(uint8_t)arc;
+    length=fabsf(mm*.001f);
+    if(curve)buildArc(mm*.001f);
     best=fabsf(mm*.001f);
     // 收到开始命令先归零，只有电脑收到参数回显并返回心跳才允许运动。
     finish(LINE_WAIT);
@@ -171,7 +245,7 @@ void Line_Update(float velocity){
     // 每 5 ms 检查失联、姿态、坐标系和超时。退出时保持原平衡环工作。
     if(now-beat>=900){finish(LINE_LINK);return;}
     if(!healthy(q,now) || q->epoch!=epoch){finish(LINE_SENSOR);return;}
-    if(now-began>20000u+(uint32_t)(2000*fabsf(line.mm*.001f)/cruise)){finish(LINE_TIMEOUT);return;}
+    if(now-began>20000u+(uint32_t)(2000*length/cruise)){finish(LINE_TIMEOUT);return;}
     if(q->ms==previous || line.state==LINE_WAIT)return;
     // 真正的定位更新中断归为传感器异常（状态 8），与路线偏差（状态 9）区分。
     uint32_t elapsed=q->ms-previous;
@@ -185,16 +259,18 @@ void Line_Update(float velocity){
     float angle=heading-q->yaw;
     if(angle>180)angle-=360;
     if(angle< -180)angle+=360;
-    if(fabsf(lateral)>.15f){finish(LINE_DEVIATION);return;}
+    // 直线的横向偏差检查不适用于圆弧行驶阶段。
+    if((!curve || line.state==LINE_ALIGN) && fabsf(lateral)>.15f){finish(LINE_DEVIATION);return;}
     // 转向环输入为原车的差速目标，正值对应正 Gz。先对准再走，避免边转边走。
     App_Control_SetTurnSpeed(clamp(.105f*angle,1.5f));
     if(line.state==LINE_ALIGN){
         if(now-began>15000 || fabsf(along)>.10f){finish(LINE_DEVIATION);return;}
         if(fabsf(angle)>3)stable=0;
         else if(!stable)stable=now;
-        else if(now-stable>=300){line.state=LINE_RUN;stable=0;progressTime=now;}
+        else if(now-stable>=300){line.state=LINE_RUN;stable=0;progressTime=now;reached=0;}
         return;
     }
+    if(curve){curveUpdate(q,now,dt);return;}
     if(fabsf(angle)>20 || (line.mm>0? -error:error)>.12f){finish(LINE_DEVIATION);return;}
     // 15 mm 只决定提示，不再把慢速前进当成堵转。
     // 在原限速下稳定给速才检查停滞。比较两个窗口的平均位置，降低单帧平衡摆动的影响。
@@ -225,18 +301,5 @@ void Line_Update(float velocity){
         else if(!stable)stable=now;
         else if(now-stable>=600){finish(LINE_DONE);return;}
     }else{stable=0;line.state=LINE_RUN;}
-    // 用速度斜坡的斜率预估需要的加速度，正反向都有效。通过 120 ms 低通平滑起步和制动。
-    // 只对指令做差分，不对带噪声的编码器速度求导。上下限沿用原来的 0.25 m/s²。
-    float dv=clamp(target-v,ramp*dt);
-    line.accel+=(dv/dt-line.accel)*dt/(.12f+dt);
-    v+=dv;
-    // 低通平滑补偿，制动时防止此前的起步补偿抵消减速指令。
-    float wanted=trackingCorrection(v);
-    if(wanted*dv<0)wanted=0;
-    line.correction+=(wanted-line.correction)*dt/(.12f+dt);
-    // 限制旧补偿的消退速率，避免速度目标稍有抖动就让俯仰指令跳变。
-    // 制动时朝旧方向的残余补偿最多抵消本周期前馈，不允许把减速变为额外加速。
-    if(line.correction*line.accel<0 && line.accel*dv>0)
-        line.correction=clamp(line.correction,fabsf(line.accel));
-    App_Control_SetMoveSpeed(v);
+    drive(target,dt);
 }

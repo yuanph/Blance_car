@@ -8,6 +8,7 @@ static PitchSnapshot angles={{0},2,1,0,0};
 const PitchSnapshot *Pitch_Read(void){return &angles;}
 uint8_t App_MPU6050_SampleValid(void){return 1;}
 uint8_t App_MPU6050_YawFlags(void){return flags;}
+float App_MPU6050_YawOffset(void){return 0;}
 uint32_t App_MPU6050_YawSum(void){return z;}
 uint16_t App_Encoder_CountL(void){return l;}
 uint16_t App_Encoder_CountR(void){return r;}

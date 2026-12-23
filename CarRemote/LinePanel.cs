@@ -10,6 +10,7 @@ namespace CarRemote {
         readonly ComboBox unit=new ComboBox(),speed=new ComboBox();
         readonly Face start=new Face(),stop=new Face();
         readonly Label status=new Label(),target=new Label(),progress=new Label();
+        readonly CheckBox arc=new CheckBox();
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly Action<Frame> send;
         readonly Action interrupt;
@@ -20,13 +21,14 @@ namespace CarRemote {
         public bool Active {get;private set;}
         public bool Busy {get{return Active || (p!=null && p.Running);}}
         int Limit {get{return (int)Math.Round(distance.Value*(unit.SelectedIndex==0?800:1000));}}
+        bool InRange {get{int m=Math.Abs(Limit);return arc.Checked?m>=400 && m<=2000:m>=200 && m<=8000;}}
         void Add(Control c,string title,int x,int y,int w,int h){
             c.SetBounds(x,y,w,h);Controls.Add(c);c.Text=title;
         }
         public LinePanel(Action<Frame> output,Action cancel){
             send=output;interrupt=cancel;
             BackColor=Color.White;ForeColor=Color.FromArgb(21,43,60);
-            Add(new Label(),"直线定距    /    负值倒车，先转向再直行",16,12,356,25);
+            Add(arc,"走 1/4 圆弧（距离填半径，正左负右）",16,12,356,25);
             Add(new Label(),"距离",16,49,50,26);Add(distance,"3",74,46,112,29);
             distance.DecimalPlaces=2;distance.Minimum=-10;distance.Maximum=10;distance.Value=3;distance.Increment=.25M;
             Add(unit,"",191,46,78,28);unit.DropDownStyle=ComboBoxStyle.DropDownList;
@@ -42,30 +44,37 @@ namespace CarRemote {
             start.BackColor=Remote.Teal;stop.BackColor=Color.Firebrick;start.ForeColor=stop.ForeColor=Color.White;
             Add(new Label(),"先按车身键平衡，站稳后在右侧设原点。\n空格或切出窗口中止。归零仍保持平衡。",16,273,355,53);
             start.Click+=(s,e)=>BeginTrial();
+            arc.CheckedChanged+=(s,e)=>{if(arc.Checked){unit.SelectedIndex=0;distance.Value=1;}Sync();};
+            distance.ValueChanged+=(s,e)=>Sync();
             stop.Click+=(s,e)=>interrupt();
             Sync();
         }
         internal void BeginTrial(){
                 if(!start.Enabled || p==null || clock.ElapsedMilliseconds-received>250)return;
                 mm=Limit;cfg=(int)heading.Value+180+(speed.SelectedIndex<<9);origin=p.Origin;
+                Position.ArcMode=arc.Checked;
                 Active=true;accepted=false;started=clock.ElapsedMilliseconds;next=0;
-                send(Frame.StartLine(mm,cfg,origin,p.Ms));Sync();
+                send(Frame.StartLine(mm,cfg|(arc.Checked?2048:0),origin,p.Ms));Sync();
         }
         public void Reset(){Active=false;p=null;allow=false;Sync();}
         public void Cancel(){Active=false;Sync();}
         void Sync(){
             bool fresh=p!=null && clock.ElapsedMilliseconds-received<250;
             bool editable=allow && !Busy;
-            unit.Enabled=speed.Enabled=distance.Enabled=heading.Enabled=editable;
+            arc.Enabled=unit.Enabled=speed.Enabled=distance.Enabled=heading.Enabled=editable;
             stop.Enabled=Busy;
-            bool range=Math.Abs(Limit)>=200 && Math.Abs(Limit)<=8000;
+            bool range=InRange;
             start.Enabled=editable && fresh && p.Ready && !p.Gap && (p.Flags&1)!=0 &&
                 range && p.X*p.X+p.Y*p.Y<=.0025;
             double a=(double)heading.Value*Math.PI/180;
-            target.Text=range?String.Format("目标 ({0:F3}, {1:F3}) m   {2:F3} 格   {3:F2} m/s",Limit*.001*Math.Cos(a),Limit*.001*Math.Sin(a),Limit/800.0,(speed.SelectedIndex+1)*.05):"距离绝对值需在 0.20 至 8.00 m 内";
+            double r=Math.Abs(Limit)*.001,side=Limit>0?1:-1;
+            double ex=arc.Checked?r*Math.Cos(a)-r*side*Math.Sin(a):Limit*.001*Math.Cos(a);
+            double ey=arc.Checked?r*Math.Sin(a)+r*side*Math.Cos(a):Limit*.001*Math.Sin(a);
+            target.Text=range?String.Format("目标 ({0:F3}, {1:F3}) m   {2:F3} 格   {3:F2} m/s",ex,ey,Math.Abs(Limit)/800.0,(speed.SelectedIndex+1)*.05):
+                arc.Checked?"半径需在 0.40 至 2.00 m 内":"距离绝对值需在 0.20 至 8.00 m 内";
             status.Text=!fresh?"等待新位置帧":Active && !accepted?"正在核对车端目标":!p.Ready?"等待校准":p.Gap?"漏采，请重新设原点":
-                p.Slow && p.Running?"推进较慢 · 仍在行驶":p.State>=Names.Length?"未知状态":(p.Flags&1)==0?"电机未启用":!p.Running && p.State!=5 && p.X*p.X+p.Y*p.Y>.0025?"请在右侧设原点":Names[p.State];
-            progress.Text=p!=null && p.Mm!=0?String.Format("剩余 {0:F3} m     横偏 {1:F3} m",p.Remaining,p.Cross):"航向相对原点，左转为正";
+                p.Slow && p.Running?"推进较慢 · 仍在行驶":p.State>=Names.Length?"未知状态":p.Arc && p.State==3?"圆弧行驶":(p.Flags&1)==0?"电机未启用":!p.Running && p.State!=5 && p.X*p.X+p.Y*p.Y>.0025?"请在右侧设原点":Names[p.State];
+            progress.Text=p!=null && p.Mm!=0?String.Format("剩余 {0:F3} m     {2} {1:F3} m",p.Remaining,p.Cross,p.Arc?"偏离圆弧":"横偏"):"航向相对原点，左转为正";
         }
         public void UpdateData(Position[] points,bool permitted,bool alarm){
             allow=permitted && !alarm;

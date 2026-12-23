@@ -514,6 +514,16 @@
               <FileType>5</FileType>
               <FilePath>.\user\app_telemetry.h</FilePath>
             </File>
+            <File>
+              <FileName>app_path.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\user\app_path.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_path.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\user\app_path.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

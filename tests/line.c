@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "app_line.c"
+#include "app_path.c"
 static Pose q;
 static PitchSnapshot pitch={{0},2,1,0,0};
 static int motor=1;
@@ -74,7 +75,7 @@ int main(void){
         Line_Command(cmd);assert(line.state==LINE_WAIT && !move);
         printf("logged window end=%u injected=0.14 state=%u\n",t,line.state);
     }
-    init();t=400;q.ms=t;Line_Command("L096012B40064E60C");assert(line.state==LINE_STALE);
+    init();t=700;q.ms=t;Line_Command("L096012B40064E60C");assert(line.state==LINE_STALE);
     init();q.x=.051f;Line_Command("L096012B40064E60C");assert(line.state==LINE_ORIGIN);
     init();Line_Clear();Line_Update(0);Line_Command("L096012B40064E60C");assert(line.state==LINE_MOVING);
     init();for(int j=0;j<9;j++){q.x=.005f*j;t=q.ms=100u-40u*(8-j);Line_Update(.125f);}
@@ -94,7 +95,7 @@ int main(void){
     init();Line_Command("L096012B40064E60B");assert(line.state==0);
     motor=0;Line_Command("L096012B40064E60C");assert(line.state==LINE_REFUSED);
     motor=1;Line_Command("L096012B40064E60C");assert(line.state==LINE_WAIT);
-    t+=450;Line_Update(0);assert(line.state==LINE_LINK && !move && !turn);
+    t+=900;Line_Update(0);assert(line.state==LINE_LINK && !move && !turn);
     begin(1600,0);
     while(line.state==LINE_ALIGN && t<1000)step(0);
     step(0);
@@ -117,7 +118,7 @@ int main(void){
     begin(2400,0);for(int i=0;i<100 && busy();i++)step(0);
     assert(line.state==LINE_STALLED && !move && line.accel==0);
     begin(2400,0);for(int i=0;i<20;i++)step(1);
-    assert(move>0);t+=450;Line_Update(move);assert(line.state==LINE_LINK && !move);
+    assert(move>0);t+=900;Line_Update(move);assert(line.state==LINE_LINK && !move);
     begin(2400,0);q.gap=1;step(0);assert(line.state==LINE_SENSOR);
     begin(2400,0);q.y=.16f;step(0);assert(line.state==LINE_DEVIATION);
     begin(2400,0);for(int i=0;i<20;i++)step(1);

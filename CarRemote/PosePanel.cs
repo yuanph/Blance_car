@@ -13,18 +13,34 @@ namespace CarRemote {
         public const string LineHeader=",state,distance_m,distance_tile,heading_deg,cruise_m_s,target_x_m,target_y_m,remaining_m,cross_m";
         public const string Extra=",control_m,total_m,control_tile,total_tile";
         public readonly bool Trial,Slow;
+        // 圆弧模式由 LinePanel 在开始时设置。车端回传帧不区分模式，此时 Mm 是半径。
+        public static volatile bool ArcMode;
+        public readonly bool Arc;
+        double Side {get{return Mm>0?1:-1;}}
+        double R {get{return Math.Abs(Mm)*.001;}}
         public readonly int State,Config,Mm;
         public int Heading {get{return (Config&511)-180;}}
         public double U {get{return Math.Cos(Heading*Math.PI/180);}}
         public double V {get{return Math.Sin(Heading*Math.PI/180);}}
-        public double Remaining {get{return Mm*.001-X*U-Y*V;}}
-        public double Cross {get{return Y*U-X*V;}}
+        // 圆弧：按起始航向换算成“向前、向圆心”两个量。
+        double Ahead {get{return X*U+Y*V;}}
+        double Inward {get{return (Y*U-X*V)*Side;}}
+        public double TargetX {get{return Arc?R*U-R*Side*V:Mm*.001*U;}}
+        public double TargetY {get{return Arc?R*V+R*Side*U:Mm*.001*V;}}
+        public double Remaining {get{return Arc?R*(Math.PI/2-Math.Atan2(Ahead,R-Inward)):Mm*.001-X*U-Y*V;}}
+        public double Cross {get{return Arc?Side*(R-Math.Sqrt(Ahead*Ahead+(Inward-R)*(Inward-R))):Y*U-X*V;}}
+        // 计划路线上的点，k 从 0 到 1。
+        public void Plan(double k,out double x,out double y){
+            if(!Arc){x=TargetX*k;y=TargetY*k;return;}
+            double a=k*Math.PI/2,f=R*Math.Sin(a),s=R*Side*(1-Math.Cos(a));
+            x=f*U-s*V;y=f*V+s*U;
+        }
         public bool Running {get{return State>=1 && State<=4;}}
         public readonly double X,Y,Yaw;
         string Target(){
             if(!Trial)return "";
             if(Mm==0)return ","+State+",,,,,,,,";
-            return ","+Row(State,Mm*.001,Mm/800.0,Heading,((Config>>9)+1)*.05,Mm*.001*U,Mm*.001*V,Remaining,Cross);
+            return ","+Row(State,Mm*.001,Mm/800.0,Heading,((Config>>9)+1)*.05,TargetX,TargetY,Remaining,Cross);
         }
         public readonly uint Ms;
         public readonly int Flags,Seq;
@@ -35,6 +51,7 @@ namespace CarRemote {
         public Position(byte[] data,uint ms,int seq,int flags){
             Ms=ms;Flags=flags;Seq=seq;
             Trial=data[1]==0x61;
+            Arc=Trial && ArcMode;
             if(Trial){
                 X=Ready?BitConverter.ToInt16(data,8)*.001:double.NaN;
                 Y=Ready?BitConverter.ToInt16(data,10)*.001:double.NaN;
@@ -59,7 +76,7 @@ namespace CarRemote {
             double dx=X-x,dy=Y-y;
             distance=Math.Sqrt(dx*dx+dy*dy);
             // 控制偏差为解算点到目标，综合偏差为实测点到目标，定位偏差仍为解算减实测。
-            double a=Mm*.001*U,b=Mm*.001*V;
+            double a=TargetX,b=TargetY;
             double control=Math.Sqrt((X-a)*(X-a)+(Y-b)*(Y-b));
             double total=Math.Sqrt((x-a)*(x-a)+(y-b)*(y-b));
             return Row(Time,Ms,Origin,X,Y,X/Tile,Y/Tile,Yaw,x,y,x/Tile,y/Tile,
@@ -153,8 +170,14 @@ namespace CarRemote {
             g.DrawLine(Pens.SlateGray,o,h-158,o,h+158);g.DrawLine(Pens.SlateGray,o-158,h,o+158,h);
             g.FillEllipse(Brushes.OrangeRed,o-4,h-4,8,8);
             if(goal){
-                float gx=o-(float)(last.Mm/800.0*last.V)*scale,gy=h-(float)(last.Mm/800.0*last.U)*scale;
-                g.DrawLine(Pens.DarkOrange,o,h,gx,gy);g.DrawEllipse(Pens.DarkOrange,gx-6,gy-6,12,12);
+                var plan=new PointF[25];
+                for(int i=0;i<plan.Length;i++){
+                    double px,py;last.Plan(i/24.0,out px,out py);
+                    plan[i]=new PointF(o-(float)(py/Position.Tile)*scale,h-(float)(px/Position.Tile)*scale);
+                }
+                g.DrawLines(Pens.DarkOrange,plan);
+                float gx=plan[24].X,gy=plan[24].Y;
+                g.DrawEllipse(Pens.DarkOrange,gx-6,gy-6,12,12);
             }
             Position prev=null;PointF pt=new PointF();
             using(var pen=new Pen(Remote.Teal,2)){
