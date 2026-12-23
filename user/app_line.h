@@ -11,6 +11,7 @@ typedef struct {
     uint16_t config;
     uint8_t state,slow;
     uint8_t curve; // 1 表示当前任务走的是圆弧
+    int8_t nudge; // 直线起步“推一下”：+1 向前推，-1 向后推，0 不推
     float accel; // 速度斜坡的前馈加速度，m/s²
     float correction; // 编码器位移反馈对持续速度误差的补偿，m/s²
 } LineInfo;

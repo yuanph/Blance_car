@@ -25,6 +25,11 @@ static uint8_t watching;
 #define TURN_SCALE 3.5f
 #define TURN_CMD_MAX 4.6f // 放大后的转向指令上限（手动遥控最大为 15）
 static uint8_t curve;
+// 起步推力：车走出这么远就撤掉；走不动的话，最晚过这么久也撤掉。
+#define NUDGE_OFF_M .03f
+#define NUDGE_MAX_MS 4000u
+static float nudgeFrom;
+static uint32_t nudgeSince;
 static float length,reached; // 本次路线长度；停滞检查用的已走路程
 // 手画路线：电脑先分包上传点，再用 L 命令启动。点直接存在 app_path 里。
 static uint8_t uploaded;   // 已收到的点数
@@ -35,6 +40,7 @@ static int busy(void){return line.state>=LINE_WAIT && line.state<=LINE_SETTLE;}
 static float clamp(float x,float m){return x>m?m:x< -m?-m:x;}
 static void finish(uint8_t why){
     line.state=why;line.slow=watching=0;
+    line.nudge=0;
     v=0;line.accel=line.correction=0;
     App_Control_SetMoveSpeed(0);
     App_Control_SetTurnSpeed(0);
@@ -315,11 +321,16 @@ void Line_Update(float velocity){
         if(now-began>15000 || fabsf(along)>.10f){finish(LINE_DEVIATION);return;}
         if(fabsf(angle)>3)stable=0;
         else if(!stable)stable=now;
-        else if(now-stable>=300){line.state=LINE_RUN;stable=0;progressTime=now;reached=0;}
+        else if(now-stable>=300){
+            line.state=LINE_RUN;stable=0;progressTime=now;reached=0;
+            if(!curve){line.nudge=line.mm>0?1:-1;nudgeFrom=along;nudgeSince=now;}
+        }
         return;
     }
     if(curve){curveUpdate(q,now,dt);return;}
     if(fabsf(angle)>20 || (line.mm>0? -error:error)>.12f){finish(LINE_DEVIATION);return;}
+    if(line.nudge && ((along-nudgeFrom)*line.nudge>=NUDGE_OFF_M || now-nudgeSince>=NUDGE_MAX_MS))
+        line.nudge=0;
     // 15 mm 只决定提示，不再把慢速前进当成堵转。
     // 在原限速下稳定给速才检查停滞。比较两个窗口的平均位置，降低单帧平衡摆动的影响。
     if(fabsf(error)<best-.015f){best=fabsf(error);progressTime=now;}
@@ -345,7 +356,9 @@ void Line_Update(float velocity){
         // 进入 2 cm 验收区后继续细调到 5 mm 内，避免总在边界提前刹停。
         if(fabsf(error)<=.005f)target=0;
         line.state=LINE_SETTLE;
-        if(fabsf(velocity)>.05f || fabsf(angle)>3 || fabsf(v)>.005f)stable=0;
+        // 平衡车到位后仍会轻微来回晃，瞬时车速和速度指令很难同时归零，
+        // 所以按位置判断：离目标 2 cm 以内、朝向对、位置基本不动，保持 0.6 秒就算完成。
+        if(fabsf(angle)>3 || !stationary(q))stable=0;
         else if(!stable)stable=now;
         else if(now-stable>=600){finish(LINE_DONE);return;}
     }else{stable=0;line.state=LINE_RUN;}

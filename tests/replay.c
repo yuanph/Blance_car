@@ -101,6 +101,24 @@ int main(int argc,char **argv)
             }
             scenario->state=LINE_IDLE;scenario->curve=0;
         }
+        // 起步推力：按设定速度逐渐加到上限，撤掉时 0.3 s 回零，复位立即清零。
+        for(int sign=-1;sign<=1;sign+=2){
+            App_Control_Reset();scenario->nudge=(int8_t)sign;
+            float a=0,full=sign*START_NUDGE_MAX_DEG*0.0174533f;
+            const int up=(int)(START_NUDGE_MAX_DEG/START_NUDGE_DEG_PER_S/.005f);
+            for(int j=0;j<up/2;j++)a=startNudge();
+            assert(fabsf(a-.5f*full)<1e-4f);
+            for(int j=0;j<up/2+2;j++)a=startNudge();
+            assert(fabsf(a-full)<1e-6f);
+            scenario->nudge=0;
+            for(int j=0;j<30;j++)a=startNudge();
+            assert(fabsf(a-.5f*full)<1e-4f);
+            for(int j=0;j<31;j++)a=startNudge();
+            assert(a==0);
+            scenario->nudge=(int8_t)sign;startNudge();App_Control_Reset();scenario->nudge=0;
+            assert(startNudge()==0);
+        }
+        puts("PASS start nudge ramp");
         return 0;
     }
     if(enabled==9){

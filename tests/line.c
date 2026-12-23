@@ -124,5 +124,39 @@ int main(void){
     begin(2400,0);for(int i=0;i<20;i++)step(1);
     Line_Stop();Line_Command("K0384");assert(line.state==LINE_CANCEL && !move && !turn);
     puts("PASS CRC, motor, heartbeat, timeout, gap, deviation, cancel");
+    for(int sign=-1;sign<=1;sign+=2){
+        // 车走出约 3 厘米后撤掉
+        begin(sign*1600,0);assert(!line.nudge);
+        while(line.state==LINE_ALIGN && t<1000)step(0);
+        assert(line.state==LINE_RUN && line.nudge==sign);
+        q.x=sign*.02f;step(0);assert(line.nudge==sign);
+        q.x=sign*.031f;step(0);assert(!line.nudge);
+        q.x=0;step(0);assert(!line.nudge); // 撤掉后不再加回来
+        // 车几乎没动（4 秒只挪了约 1 厘米）：4 秒后撤掉
+        begin(sign*1600,0);while(line.state==LINE_ALIGN && t<1000)step(0);
+        for(int i=0;i<99;i++){q.x+=sign*.0001f;step(0);}
+        assert(line.state==LINE_RUN && line.nudge==sign);
+        q.x+=sign*.0001f;step(0);assert(!line.nudge);
+        // 中途取消立即撤掉
+        begin(sign*1600,0);while(line.state==LINE_ALIGN && t<1000)step(0);
+        Line_Stop();assert(!line.nudge);
+    }
+    puts("PASS start nudge: forward, reverse, moved, blocked, cancel");
+    for(int sign=-1;sign<=1;sign+=2){
+        // amp=0.5 cm：瞬时车速很大但位置基本不动，应报完成；amp=1.5 cm：晃动太大，不报完成
+        for(int big=0;big<2;big++){
+            float amp=big?.015f:.005f,mid=big?1.6f:1.59f;
+            begin(sign*1600,0);while(line.state==LINE_ALIGN && t<1000)step(0);
+            for(int i=0;i<40 && busy();i++){
+                char msg[8];t+=40;q.ms=t;q.x=sign*(mid+(i&1?amp:-amp));
+                sprintf(msg,"K%04X",t&65535);Line_Command(msg);
+                Line_Update(i&1?.12f:-.12f);
+            }
+            if(big)assert(line.state==LINE_SETTLE);
+            else assert(line.state==LINE_DONE && !move && !turn);
+            Line_Stop();
+        }
+    }
+    puts("PASS finish: done while swaying slightly, not done while swaying widely");
 }
 

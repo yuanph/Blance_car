@@ -21,6 +21,14 @@ static PID_Typedef pid_turn;      // 转向环pid
 #define g 9.81f                   // 重力加速度
 #define lp 0.062                  // 平衡车轮胎到电池中心的距离，单位米
 #define rw 0.032                  // 平衡车轮胎半径，单位米
+// 倒立摆逆运算里“重力项”的修正系数。原公式没算电机推轮子时对车身的反向扭力，
+// 车身稍一前倾轮子就追得过猛，把车身又推回去，表现为起步和刹车迟钝。
+// 1.0 = 原公式。实车现在用 0.7；改回 1.0 即恢复原来的行为。
+#define GRAVITY_GAIN 0.7f
+// 直线起步推力：车没动时，多给的前倾角从 0 逐渐加大；车一动就撤掉。
+// 固定给 1 度实车基本没效果（车身只跟上不到一半），所以改为逐渐加大。
+#define START_NUDGE_MAX_DEG    4.0f // 最多多给几度。改成 0 即关闭
+#define START_NUDGE_DEG_PER_S  4.0f // 每秒加几度
 
 // 初始化平衡车控制系统
 void App_Control_Init(void)
@@ -91,6 +99,16 @@ static float velocityOutput(float speed)
 }
 
 static float omega_ref = 0.0f; // 轮胎转速目标值，单位rad/s
+static float nudge;            // 当前实际多给的角度，单位度
+// 每 5 ms 调用一次。逐渐加上去，0.3 秒内撤下来，避免角度目标突然跳变。
+static float startNudge(void)
+{
+    float want=Line_Read()->nudge*START_NUDGE_MAX_DEG;
+    float step=(want!=0 ? START_NUDGE_DEG_PER_S : START_NUDGE_MAX_DEG/.3f)*.005f;
+    if(nudge<want){nudge+=step;if(nudge>want)nudge=want;}
+    else if(nudge>want){nudge-=step;if(nudge<want)nudge=want;}
+    return nudge*0.0174533f;
+}
 // 控制系统进程函数，用来进行pid运算
 static float last_time = 0.0f; // 上一次计算时间
 /* 5 ms task, 1 ms time base. Hold each signed error until the next sample.
@@ -200,7 +218,7 @@ void App_Control_Proc(void)
     if (App_Motor_IsRequested())
     {
         speed_out = velocityOutput(x_dot);
-        theta_ref = balance_angle_rad + atan2f(speed_out, g);
+        theta_ref = balance_angle_rad + atan2f(speed_out, g) + startNudge();
         uint8_t trip = CheckGuard((uint32_t)pid_velocity.last_time,
                                   theta_ref - theta, speed_out, App_MPU6050_SampleValid());
         if (trip)
@@ -215,7 +233,7 @@ void App_Control_Proc(void)
         theta_dot_dot_ref = PID_Compute(&pid_theta_dot, theta_dot);
 
         // 倒立摆的逆运算，首轮不积分待机时间。
-        x_dot_dot_ref = (g * qsin(theta) - theta_dot_dot_ref * lp) / qcos(theta);
+        x_dot_dot_ref = (GRAVITY_GAIN * g * qsin(theta) - theta_dot_dot_ref * lp) / qcos(theta);
         if (last_time != 0)
             omega_ref += x_dot_dot_ref * dt / rw;
 
@@ -253,6 +271,7 @@ void App_Control_Reset(void)
     at_limit = 0;
     // 复位暂存的值
     omega_ref = 0.0f;
+    nudge = 0.0f;
     last_time = 0.0f;
 
     // 复位pid控制器
