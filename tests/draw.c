@@ -46,7 +46,50 @@ static void start(int count,int deg,int speed){
     Line_Command(cmd);
 }
 static float noise(float a){return a*(2.0f*rand()/RAND_MAX-1);}
+// 2026-12-23 实车画的路线（厘米）。起步朝后，需要先掉头；实车掉头时挪了约 15 厘米。
+static void uturnCase(float driftX,float driftY,int expectDone){
+    static const int X[18]={0,-9,-19,-29,-39,-47,-54,-63,-72,-82,-92,-102,-111,-119,-128,-138,-148,-159};
+    static const int Y[18]={0,0,-1,-2,-4,-9,-17,-22,-24,-25,-25,-22,-18,-12,-8,-6,-5,-3};
+    init();upload_all(X,Y,18);start(18,-177,2);assert(line.state==LINE_WAIT);
+    char msg[8];float speed=0,worst=0;int ran=0;
+    for(int k=0;k<1200;k++){
+        t+=40;q.ms=t;sprintf(msg,"K%04X",t&65535);Line_Command(msg);
+        if(line.state==LINE_ALIGN){
+            float done=q.yaw/177.0f;if(done>1)done=1;
+            q.x=driftX*done;q.y=driftY*done;          // 边转边挪
+            q.yaw+=turn*.04f*16.4f;                   // 实车约 23 度/秒
+            if(q.yaw>180)q.yaw-=360;
+        }else if(line.state==LINE_RUN || line.state==LINE_SETTLE){
+            ran=1;
+            speed+=(move-speed)*.1f;
+            q.x+=speed*.04f*cosf(q.yaw*.017453293f);
+            q.y+=speed*.04f*sinf(q.yaw*.017453293f);
+            q.yaw+=turn/TURN_SCALE*57.29578f*.04f;
+            if(q.yaw>180)q.yaw-=360;
+            if(q.yaw<-180)q.yaw+=360;
+            if(Path_Progress()>.7f){
+                float best=9;
+                for(int i=0;i<17;i++){
+                    float ax=X[i]*.01f,ay=Y[i]*.01f,dx=X[i+1]*.01f-ax,dy=Y[i+1]*.01f-ay;
+                    float u=((q.x-ax)*dx+(q.y-ay)*dy)/(dx*dx+dy*dy);u=u<0?0:u>1?1:u;
+                    float e=hypotf(q.x-ax-u*dx,q.y-ay-u*dy);if(e<best)best=e;
+                }
+                if(best>worst)worst=best;
+            }
+        }
+        Line_Update(speed);
+        if(!busy())break;
+    }
+    printf("u-turn drift (%.2f, %.2f) m: state %u, after 0.7 m furthest from route %.0f cm, end (%.2f, %.2f)\n",
+           driftX,driftY,line.state,worst*100,q.x,q.y);
+    if(expectDone)assert(line.state==LINE_DONE && ran && worst<.10f);
+    else assert(line.state==LINE_DEVIATION && !ran);
+}
 int main(void){
+    uturnCase(-.02f,-.15f,1);   // 实车第一次
+    uturnCase(.12f,-.09f,1);    // 实车第二次
+    uturnCase(.14f,.14f,1);     // 更差一点：挪了 20 厘米
+    uturnCase(.20f,-.20f,0);    // 挪了 28 厘米：仍然放弃
     // S 形路线：长 2.4 m，左右摆 0.3 m，点距约 0.1 m。
     int x[64],y[64],n=0;
     for(int i=0;i<=28;i++){

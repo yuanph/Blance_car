@@ -9,7 +9,7 @@
 #define TURN_MAX    1.30f   // 行驶中实际转向速度上限 rad/s
 #define SPIN        0.43f   // 原地对准方向时的转向速度 rad/s
 #define BEHIND_RAD  (120 * RAD) // 目标点偏到身后这么多才原地掉头（路线折返）
-#define LOST_M      0.25f   // 离路线超过这个距离就放弃
+#define LOST_M      0.30f   // 离路线超过这个距离就放弃
 #define ARRIVE_M    0.04f
 #ifndef LEAD_S
 #define LEAD_S      0.5f    // 提前刹车的时间，秒

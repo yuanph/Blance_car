@@ -32,6 +32,20 @@ int main(void){
     Pitch_Update(2.5f,50,0,0,1,0,0,0);
     assert(!out.ready && out.deg[2]==old && !Pitch_Select(2));
     assert(Pitch_Select(0));
+    // 拿起、转动、放下：电机关着且静止后，估计值应在 0.3 秒左右对齐加速度计。
+    for(motor=0;motor<2;motor++){
+        float y=.1405f; // 加速度倾角 8 度
+        for(int i=0;i<700;i++)step(0,y,0);
+        assert(fabsf(out.deg[2]-8)<.5f);
+        for(int i=0;i<200;i++)step(150,y,0);   // 手里翻动，陀螺积分把估计带偏
+        float off=out.deg[2];
+        assert(fabsf(off-8)>20);
+        for(int i=0;i<70;i++)step(0,y,0);      // 放下静止 0.35 秒
+        printf("put down, motor=%d: estimate %.1f -> %.1f (gravity 8.0)\n",motor,off,out.deg[2]);
+        if(!motor) assert(fabsf(out.deg[2]-8)<.5f);
+        else assert(fabsf(out.deg[2]-8)>5);    // 电机开着时不做硬对齐
+    }
+    motor=0;
     // Synthetic display fixture. Actual estimator outputs, deliberately no motor control.
     FILE *fp=fopen("demo_pitch.txt","wx");assert(fp);
     float cf=0,last=0,speed=0;

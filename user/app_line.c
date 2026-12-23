@@ -28,7 +28,12 @@ static uint8_t curve;
 // 起步推力：车走出这么远就撤掉；走不动的话，最晚过这么久也撤掉。
 #define NUDGE_OFF_M .03f
 #define NUDGE_MAX_MS 4000u
-static float nudgeFrom;
+// 路线/圆弧模式原地掉头时车会边转边挪（实车约 15 厘米），转完能自己拐回路线，
+// 所以只限制离起点多远。要小于 app_path.c 里的 LOST_M。
+#define ALIGN_RADIUS_M .25f
+// 直线到终点：进了 2 厘米之后，晃到 3 厘米以内仍算“在终点”，不重新计时。
+#define SETTLE_KEEP_M .03f
+static float nudgeX,nudgeY,nudgeUx,nudgeUy; // 开始“推一下”时的位置和朝向
 static uint32_t nudgeSince;
 static float length,reached; // 本次路线长度；停滞检查用的已走路程
 // 手画路线：电脑先分包上传点，再用 L 命令启动。点直接存在 app_path 里。
@@ -313,24 +318,29 @@ void Line_Update(float velocity){
     float angle=heading-q->yaw;
     if(angle>180)angle-=360;
     if(angle< -180)angle+=360;
-    // 直线的横向偏差检查不适用于圆弧行驶阶段。
-    if((!curve || line.state==LINE_ALIGN) && fabsf(lateral)>.15f){finish(LINE_DEVIATION);return;}
+    // 横向偏差检查只用于直线模式。
+    if(!curve && fabsf(lateral)>.15f){finish(LINE_DEVIATION);return;}
     // 转向环输入为原车的差速目标，正值对应正 Gz。先对准再走，避免边转边走。
     App_Control_SetTurnSpeed(clamp(.105f*angle,1.5f));
     if(line.state==LINE_ALIGN){
-        if(now-began>15000 || fabsf(along)>.10f){finish(LINE_DEVIATION);return;}
+        int drifted=curve ? q->x*q->x+q->y*q->y>ALIGN_RADIUS_M*ALIGN_RADIUS_M : fabsf(along)>.10f;
+        if(now-began>15000 || drifted){finish(LINE_DEVIATION);return;}
         if(fabsf(angle)>3)stable=0;
         else if(!stable)stable=now;
         else if(now-stable>=300){
             line.state=LINE_RUN;stable=0;progressTime=now;reached=0;
-            if(!curve){line.nudge=line.mm>0?1:-1;nudgeFrom=along;nudgeSince=now;}
+            line.nudge=(!curve && line.mm<0)?-1:1;
+            nudgeX=q->x;nudgeY=q->y;nudgeSince=now;
+            nudgeUx=cosf(q->yaw*.01745329252f);nudgeUy=sinf(q->yaw*.01745329252f);
         }
         return;
     }
+    // 车已经朝起步方向走了 3 厘米，或超过 4 秒，就撤掉起步推力。
+    if(line.nudge && (((q->x-nudgeX)*nudgeUx+(q->y-nudgeY)*nudgeUy)*line.nudge>=NUDGE_OFF_M
+                      || now-nudgeSince>=NUDGE_MAX_MS))
+        line.nudge=0;
     if(curve){curveUpdate(q,now,dt);return;}
     if(fabsf(angle)>20 || (line.mm>0? -error:error)>.12f){finish(LINE_DEVIATION);return;}
-    if(line.nudge && ((along-nudgeFrom)*line.nudge>=NUDGE_OFF_M || now-nudgeSince>=NUDGE_MAX_MS))
-        line.nudge=0;
     // 15 mm 只决定提示，不再把慢速前进当成堵转。
     // 在原限速下稳定给速才检查停滞。比较两个窗口的平均位置，降低单帧平衡摆动的影响。
     if(fabsf(error)<best-.015f){best=fabsf(error);progressTime=now;}
@@ -352,7 +362,7 @@ void Line_Update(float velocity){
     }
     // 比例减速，限制加减速斜率。终点附近允许低速回调，避免过冲后一直倒退。
     // 只改变开始减速的位置，停车验收条件沿用原值。
-    if(fabsf(error)<=.02f){
+    if(fabsf(error)<=.02f || (line.state==LINE_SETTLE && fabsf(error)<=SETTLE_KEEP_M)){
         // 进入 2 cm 验收区后继续细调到 5 mm 内，避免总在边界提前刹停。
         if(fabsf(error)<=.005f)target=0;
         line.state=LINE_SETTLE;

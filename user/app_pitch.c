@@ -15,6 +15,8 @@ static Estimate kf[3];
 static unsigned count; // 有效样本累计到 200 后停止计数，避免长时间运行后回绕。
 static float lastSpeed, accel, normRef;
 static uint8_t haveSpeed;
+static unsigned quiet;      // 电机关着且车身静止已持续多少个周期
+static float goodBias[3];   // 长时间静止时记下的零偏，拿起放下后用它恢复
 static float bound(float v,float m) {return v>m?m:v< -m?-m:v;}
 const PitchSnapshot *Pitch_Read(void) {return &out;}
 uint8_t Pitch_Select(uint8_t index)
@@ -101,6 +103,24 @@ void Pitch_Update(float original,float gx,float ax,float ay,float az,
         float delta=bound(.5f*candidate,fabsf(err));
         obsD=qatan2(ay-delta,az)*57.2957795f;
         out.compensated=1;
+    }
+    // 电机关着时车轮不出力，车身不动时加速度计读到的就是重力方向。
+    // 拿起、转动车身后估计值可能偏几十度（实车记录到 38 度），靠滤波拉回要好几秒，
+    // 这期间开电机车会猛冲。所以静止 0.3 秒后，偏差超过 2 度就直接对齐加速度计。
+    if(!App_Motor_IsRequested() && fabsf(gx)<5 && fabsf(axleSpeed)<.02f && fabsf(norm2-normRef)<.16f){
+        if(quiet<600) ++quiet;
+    } else quiet=0;
+    if(quiet>=60){
+        float diff=accelAngle-kf[1].angle;
+        if(diff>180.0f) diff-=360.0f;
+        if(diff< -180.0f) diff+=360.0f;
+        for(unsigned i=0;i<3;i++){
+            if(fabsf(diff)>2.0f){
+                kf[i].angle=accelAngle;
+                kf[i].bias=goodBias[i];
+                kf[i].p=.25f; kf[i].cross=0; kf[i].b=.25f;
+            } else if(quiet>=600 && fabsf(diff)<1.0f) goodBias[i]=kf[i].bias;
+        }
     }
     // B 固定 R=1 度²；C 自适应 R；D 在自适应 R 的基础上使用补偿后的观测角。
     correct(&kf[0],gx,accelAngle,1.0f);

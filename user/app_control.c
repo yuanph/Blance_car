@@ -11,7 +11,9 @@
 #include "app_encoder.h"
 #include "app_telemetry.h"
 
-static const float balance_angle_rad = 3.8f * 0.0174533f; // 静态平衡角 +3.8°，转换为弧度
+// 车静止直立时的倾角。2026-12-23 实车记录为 -0.2°～+0.1°（当天早些时候是 3.3°，代码原值 3.8°）。
+// 它和实际重心不符时，电机一开车就会往一侧溜：偏 3.8° 约溜 0.6 m。电池或配件挪过位置要重新测。
+static const float balance_angle_rad = 0.0f * 0.0174533f;
 
 static PID_Typedef pid_velocity;  // 速度环pid
 static PID_Typedef pid_theta;     // 角度环pid
@@ -237,7 +239,10 @@ void App_Control_Proc(void)
         if (last_time != 0)
             omega_ref += x_dot_dot_ref * dt / rw;
 
-        float gz = App_MPU6050_GetGz() * 0.0174533f;
+        // 转向环要用扣掉零偏后的读数。传感器静止时并不读 0（实车 -1.2 度/秒），
+        // 不扣掉的话转向环会把这个偏差当成车在转，结果车真的以约 0.35 度/秒自己转。
+        // 零偏测出来之前按 0 处理。
+        float gz = (App_MPU6050_GetGz() - App_MPU6050_YawOffset()) * 0.0174533f;
         omega_diff = PID_Compute(&pid_turn, gz);
         App_Motor_SetSpeeds(omega_ref + omega_diff, omega_ref - omega_diff);
         last_time = current_time;

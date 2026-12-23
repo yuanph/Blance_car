@@ -158,5 +158,14 @@ int main(void){
         }
     }
     puts("PASS finish: done while swaying slightly, not done while swaying widely");
+    // 实车：到点后在离目标 1.6～2.4 cm 之间来回晃，以前每晃出 2 cm 就重新计时，拖了 7 秒。
+    begin(1600,0);while(line.state==LINE_ALIGN && t<1000)step(0);
+    int frames=0;
+    for(;frames<60 && busy();frames++){
+        char msg[8];t+=40;q.ms=t;q.x=frames==0?1.582f:(frames/10&1?1.624f:1.618f);
+        sprintf(msg,"K%04X",t&65535);Line_Command(msg);Line_Update(0);
+    }
+    assert(line.state==LINE_DONE && frames<35);
+    printf("PASS finish near the 2 cm edge: done after %.1f s\n",frames*.04f);
 }
 

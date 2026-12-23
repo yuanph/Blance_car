@@ -4,6 +4,7 @@
 #include "task.h"
 #include "math.h"
 #include "qmath.h"
+#include "app_motor.h"
 
 static float ax, ay, az;                 // 加速度计测量值
 static const float gx_bias_dps = -4.35f; // 本车静止时 X 轴零偏，单位 °/s
@@ -174,14 +175,11 @@ void App_MPU6050_Proc(void)
         ++yaw_errors;
         return; // 如果采样无效，则不进行姿态解算
     }
-    // 上电静止采集 1000 个有效样本。校准期间仅暂停 Yaw，Pitch 和 Roll 继续更新。
-    if (!gyro_z_calibrated)
+    // 电机关着、车放稳时测零偏。第一次测好之前仅暂停 Yaw，Pitch 和 Roll 继续更新。
+    GyroZ_Calibration(gz);
+    if (gyro_z_calibrated)
     {
-        GyroZ_Calibration(gz);
-    }
-    else
-    {
-        // 只在航向积分时扣除零偏，保留转向控制和蓝牙遥测使用的原始 gz。
+        // 航向积分和转向控制都扣除零偏；蓝牙遥测仍发原始 gz。
         const float gz_corrected = gz - gyro_z_offset;
         yaw += gz_corrected * 0.005f;
     }
@@ -297,18 +295,36 @@ static int reg_read_bytes(uint8_t reg, uint8_t *buf, uint16_t len)
     }
     return 0;
 }
+// 连续 1000 个样本（5 秒）求平均作为零偏。期间读数跳动超过 3 度/秒，
+// 说明车被拿着或碰到了，丢掉重来。开机后测一次，以后每次放稳满 5 秒再更新。
+// 电机开着时车身一直在抖，测出来不准，所以不测。
 static void GyroZ_Calibration(float gz_raw)
 {
-    if (gyro_z_calibrated == 1)
+    static float low, high;
+    if (App_Motor_IsRequested())
     {
-        return; // 已经完成校准，直接返回
+        gyro_z_calibration_count = 0;
+        return;
+    }
+    if (gyro_z_calibration_count == 0)
+    {
+        gyro_z_sum = 0.0f;
+        low = high = gz_raw;
+    }
+    if (gz_raw < low) low = gz_raw;
+    if (gz_raw > high) high = gz_raw;
+    if (high - low > 3.0f)
+    {
+        gyro_z_calibration_count = 0;
+        return;
     }
     // 累加本次 Z 轴角速度（°/s）
     gyro_z_sum += gz_raw;
     gyro_z_calibration_count++;
-    if (gyro_z_calibration_count >= 1000) // 累加了1000次
+    if (gyro_z_calibration_count >= 1000)
     {
         gyro_z_offset = gyro_z_sum / gyro_z_calibration_count; // 计算平均值作为零偏移
         gyro_z_calibrated = 1;                                 // 标记校准完成
+        gyro_z_calibration_count = 0;
     }
 }
