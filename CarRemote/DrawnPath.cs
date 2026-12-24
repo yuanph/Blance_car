@@ -53,10 +53,8 @@ namespace CarRemote {
             else{bx[bx.Count-1]=lx;by[by.Count-1]=ly;}
         }
 
-        // 把鼠标轨迹整理成路线：接到原点、去手抖、等距取点、取整到厘米。
-        public static Route Build(List<double> strokeX,List<double> strokeY,out string note){
-            var ax=new List<double>{0};var ay=new List<double>{0};
-            ax.AddRange(strokeX);ay.AddRange(strokeY);
+        // 一段轨迹：去手抖、等距取点。两个端点保持不动。
+        static void Tidy(List<double> ax,List<double> ay,out List<double> cx,out List<double> cy){
             List<double> bx,by;
             Resample(ax,ay,.02,out bx,out by);
             for(int pass=0;pass<3;pass++){
@@ -70,8 +68,26 @@ namespace CarRemote {
                 }
                 bx=sx;by=sy;
             }
-            List<double> cx,cy;
             Resample(bx,by,Spacing,out cx,out cy);
+        }
+
+        // 把鼠标轨迹整理成路线：接到原点、去手抖、等距取点、取整到厘米。
+        // turns 是折返点（录制时换方向的地方）在 stroke 里的序号。分段整理，折返点才不会被磨掉。
+        public static Route Build(List<double> strokeX,List<double> strokeY,out string note,List<int> turns=null){
+            var ax=new List<double>{0};var ay=new List<double>{0};
+            ax.AddRange(strokeX);ay.AddRange(strokeY);
+            var ends=new List<int>();
+            if(turns!=null)foreach(int i in turns)if(i+1>0 && i+1<ax.Count-1)ends.Add(i+1); // +1：前面补了原点
+            ends.Add(ax.Count-1);
+            var cx=new List<double>();var cy=new List<double>();
+            int from=0;
+            foreach(int to in ends){
+                if(to<=from)continue;
+                List<double> legX,legY;
+                Tidy(ax.GetRange(from,to-from+1),ay.GetRange(from,to-from+1),out legX,out legY);
+                cx.AddRange(legX);cy.AddRange(legY);
+                from=to;
+            }
             bool cut=cx.Count>MaxPoints;
             var px=new List<double>();var py=new List<double>();
             for(int i=0;i<cx.Count && px.Count<MaxPoints;i++){
@@ -79,14 +95,15 @@ namespace CarRemote {
                 if(px.Count>0 && Hypot(qx-px[px.Count-1],qy-py[py.Count-1])<.02)continue;
                 px.Add(qx);py.Add(qy);
             }
-            if(px.Count<2){note="线太短，请重画（至少 0.3 m）";return null;}
+            if(px.Count<2){note=TooShort;return null;}
             var route=new Route(px.ToArray(),py.ToArray());
-            if(route.Length<MinLength){note="线太短，请重画（至少 0.3 m）";return null;}
-            note=String.Format("路线 {0:F2} m，{1} 个点{2}",route.Length,route.Count,
-                cut?"（太长，已截断）":route.MinRadius<SharpRadius?"\n有很急的弯，车可能抄近路":"");
+            if(route.Length<MinLength){note=TooShort;return null;}
+            note=String.Format(L.T("路线 {0:F2} m，{1} 个点{2}","Route {0:F2} m, {1} points{2}"),route.Length,route.Count,
+                cut?L.T("（太长，已截断）"," (too long, cut)"):route.MinRadius<SharpRadius?L.T("\n有很急的弯，车可能抄近路","\nVery sharp bend, the car may cut it"):"");
             return route;
         }
 
+        static string TooShort {get{return L.T("线太短，请重画（至少 0.3 m）","Too short, draw again (0.3 m at least)");}}
         static int Cm(double v){return (int)Math.Round(v*100);}
         // 前 n 个点的校验值，和车端算法一致。
         public int Sum(int n){

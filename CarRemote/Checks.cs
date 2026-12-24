@@ -168,7 +168,9 @@ namespace CarRemote
             var pitchRows=new List<string>();
             foreach(byte bt in pt)decoder.Feed(new[]{bt},pitchRows.Add);
             var q=decoder.Comparison;
-            Check(q!=null && q.Active==0 && q.Angles[0]==2.5 && q.Angles[1]==-26.57 && q.Target==5.01,"Pitch signed C packet");
+            // 目标角随车端的平衡角设置而变，所以从数据包里读，不写死数值。
+            double target=BitConverter.ToInt16(pt,16)*.01;
+            Check(q!=null && q.Active==0 && q.Angles[0]==2.5 && q.Angles[1]==-26.57 && target!=0 && Math.Abs(q.Target-target)<1e-9,"Pitch signed C packet");
             var rec=new Recorder(Path.Combine(dir,"pitch_test"));
             rec.Receive(pt);
             pt=(byte[])pt.Clone();
@@ -318,8 +320,11 @@ namespace CarRemote
             var td=new Decoder();
             var rows=new List<string>();
             foreach(byte octet in tr) td.Feed(new[]{octet},rows.Add);
-            Check(td.Mode==StreamMode.Track && rows.Count==1 &&
-                rows[0].Contains(",1,500,3,1,1,1,5.01,2.50,2.51,0.200,0.096,2.00,4.00,"),"tracking signed error");
+            // 目标角随车端的平衡角设置而变，所以从数据包里读；实际角固定是 2.50°。
+            double aim=BitConverter.ToInt16(tr,10)*.01;
+            string angles=String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:F2},2.50,{1:F2}",aim,aim-2.5);
+            Check(td.Mode==StreamMode.Track && rows.Count==1 && aim!=0 &&
+                rows[0].Contains(",1,500,3,1,1,1,"+angles+",0.200,0.096,2.00,4.00,"),"tracking signed error");
             report.WriteLine("PASS tracking: "+rows[0]);
             tr[2]=3; BitConverter.GetBytes(580).CopyTo(tr,4);
             BitConverter.GetBytes(Decoder.Crc(tr,18)).CopyTo(tr,18);
@@ -418,6 +423,7 @@ namespace CarRemote
                         Tests(report);
                         Application.EnableVisualStyles();
                         Application.SetCompatibleTextRenderingDefault(false);
+                        L.En=false;
                         using(var form=new Remote())
                         {
                             form.StartPosition=FormStartPosition.Manual;
@@ -430,8 +436,15 @@ namespace CarRemote
                                 form.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
                                 using(var stream=new FileStream(Path.ChangeExtension(file,"preview.png"),FileMode.CreateNew))
                                     bmp.Save(stream,System.Drawing.Imaging.ImageFormat.Png);
-                                Check(bmp.GetPixel(30,54).B<150 && bmp.GetPixel(40,230).R>240,"header and pad render");
                             }
+                            // 直接查控件位置和颜色，不依赖截图（截图受系统缩放和边框影响）。
+                            Control head=form.GetChildAtPoint(new Point(4,4),GetChildAtPointSkip.Invisible);
+                            Control drive=form.GetChildAtPoint(new Point(868,96),GetChildAtPointSkip.Invisible);
+                            Check(head!=null && head.BackColor.B<150 && drive!=null && drive.BackColor.R>240,"header and drive panel layout");
+                            // 俯仰图在高级页，切过去并放到窗口上再画。
+                            form.ShowPage(true);
+                            var pitchPane=(PitchPanel)typeof(Remote).GetField("comparison",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance).GetValue(form);
+                            form.Controls.Add(pitchPane);pitchPane.BringToFront();
                             foreach(Control child in form.Controls)if(child is PitchPanel){
                                 var pane=(PitchPanel)child;
                                 var series=new List<PitchPoint>();

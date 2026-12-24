@@ -25,8 +25,8 @@ namespace CarRemote {
             return n==short.MinValue?Double.NaN:n/100.0;
         }
         public string Status(){
-            return "俯仰对比    "+(On?"电机运行":"电机关闭")+"    反馈源 "+Name+
-                (!Valid?"    IMU 无效":!Ready?"    预热中":(Flags&128)!=0?"    控制限幅":"    正常");
+            return L.T("俯仰对比    ","Pitch compare    ")+(On?L.T("电机运行","motors on"):L.T("电机关闭","motors off"))+L.T("    反馈源 ","    source ")+Name+
+                (!Valid?L.T("    IMU 无效","    IMU invalid"):!Ready?L.T("    预热中","    warming up"):(Flags&128)!=0?L.T("    控制限幅","    output limited"):L.T("    正常","    OK"));
         }
         public string Csv(int missing,int bad){
             double a=Angles[0],v=Angles[Active];
@@ -40,6 +40,7 @@ namespace CarRemote {
         static readonly Color Ink=Color.FromArgb(21,43,60),Muted=Color.FromArgb(73,98,117);
         static readonly Color[] Colors={Color.FromArgb(44,90,180),Color.FromArgb(184,83,6),Remote.Teal,Color.FromArgb(145,63,180)};
         static readonly string[] Names={"A   互补滤波","B   卡尔曼","C   自适应卡尔曼","D   轮速补偿 + 自适应"};
+        static readonly string[] EnglishNames={"A   Complementary","B   Kalman","C   Adaptive Kalman","D   Wheel comp. + adaptive"};
         readonly List<PitchPoint> points=new List<PitchPoint>();
         public readonly Face[] Choices=new Face[4];
         public PitchPoint Last;
@@ -62,7 +63,7 @@ namespace CarRemote {
                 if(Last!=null && (unchecked(x.Ms-Last.Ms)>200 || x.Active!=Last.Active))points.Clear();
                 points.Add(x); Last=x;
                 if(points.Count>125)points.RemoveAt(0);
-                if(Pending==x.Active){Notice="车端已确认反馈源 "+x.Name;Pending=-1;}
+                if(Pending==x.Active){Notice=L.T("车端已确认反馈源 ","Car confirmed source ")+x.Name;Pending=-1;}
             }
             Invalidate();
         }
@@ -88,19 +89,19 @@ namespace CarRemote {
             base.OnPaint(e);var g=e.Graphics;
             var v=Stale?null:Last;
             bool ok=v!=null && v.Valid;
-            Put(g,"Pitch   /   俯仰角",16,12,190,19,Ink,true);
-            Put(g,Stale?"数据中断":v==null?"等待回传":!ok?"IMU 无效":v.On?"控制中 · "+v.Name:"待机 · "+v.Name,190,14,157,15,ok?Remote.Teal:Color.Firebrick,true,true);
-            Put(g,"估计方法",16,58,147,13,Muted);
-            Put(g,"角度",170,58,83,13,Muted,false,true);
-            Put(g,"相对 A",256,58,90,13,Muted,false,true);
+            Put(g,L.T("Pitch   /   俯仰角","Pitch angle"),16,12,190,19,Ink,true);
+            Put(g,Stale?L.T("数据中断","No data"):v==null?L.T("等待回传","Waiting"):!ok?L.T("IMU 无效","IMU invalid"):v.On?L.T("控制中 · ","Driving · ")+v.Name:L.T("待机 · ","Standby · ")+v.Name,190,14,157,15,ok?Remote.Teal:Color.Firebrick,true,true);
+            Put(g,L.T("估计方法","Method"),16,58,147,13,Muted);
+            Put(g,L.T("角度","Angle"),170,58,83,13,Muted,false,true);
+            Put(g,L.T("相对 A","vs A"),256,58,90,13,Muted,false,true);
             for(int i=0;i<4;i++){
                 int y=87+i*37;
-                Put(g,Names[i],16,y,172,14,Colors[i],true);
+                Put(g,L.T(Names[i],EnglishNames[i]),16,y,172,14,Colors[i],true);
                 Put(g,ok?Deg(v.Angles[i]):"—",170,y,83,15,Ink,true,true);
                 Put(g,i==0||!ok?"—":Deg(v.Angles[i]-v.Angles[0]),256,y,90,14,Muted,false,true);
             }
-            Put(g,"最近 5 秒  /  °",16,239,150,13,Muted);
-            Put(g,"目标  "+(ok?Deg(v.Target):"—"),172,239,175,14,Ink,true,true);
+            Put(g,L.T("最近 5 秒  /  °","Last 5 s  /  °"),16,239,150,13,Muted);
+            Put(g,L.T("目标  ","Target  ")+(ok?Deg(v.Target):"—"),172,239,175,14,Ink,true,true);
             using(var b=new SolidBrush(Color.FromArgb(244,248,251)))g.FillRectangle(b,16,273,332,144);
             if(points.Count>=2 && v!=null){
                 double lo=180,hi=-180;
@@ -122,11 +123,11 @@ namespace CarRemote {
                         }
                 }
             }
-            Put(g,ok?((v.Flags&32)!=0?"C / D  降低观测权重":"C / D  常规权重")+"     "+((v.Flags&64)!=0?"D  补偿中":"D  未补偿"):"四路同步记录到 Logs / pitch_*.csv",16,425,334,13,Muted);
-            Put(g,"选择平衡反馈源",16,474,223,16,Ink,true);
-            Put(g,"车端确认生效",197,475,149,12,Muted,false,true);
-            Put(g,Stale?"等待新数据":v!=null&&v.On?"请先用车身按键关闭电机":Pending>=0?"等待车端确认…":Notice!=""?Notice:"停机并锁定遥控后可切换",16,563,336,13,Ink,true);
-            Put(g,"上电默认 C  ·  启用遥控不会开启电机",16,590,330,12,Muted);
+            Put(g,ok?((v.Flags&32)!=0?L.T("C / D  降低观测权重","C / D  low weight"):L.T("C / D  常规权重","C / D  normal weight"))+"     "+((v.Flags&64)!=0?L.T("D  补偿中","D  compensating"):L.T("D  未补偿","D  not compensating")):L.T("四路同步记录到 Logs / pitch_*.csv","All four are saved to Logs / pitch_*.csv"),16,425,334,13,Muted);
+            Put(g,L.T("选择平衡反馈源","Balance source"),16,474,223,16,Ink,true);
+            Put(g,L.T("车端确认生效","Car must confirm"),197,475,149,12,Muted,false,true);
+            Put(g,Stale?L.T("等待新数据","Waiting for data"):v!=null&&v.On?L.T("请先用车身按键关闭电机","Turn the motors off with the car key"):Pending>=0?L.T("等待车端确认…","Waiting for the car…"):Notice!=""?Notice:L.T("停机并锁定遥控后可切换","Switch with motors off and remote locked"),16,563,336,13,Ink,true);
+            Put(g,L.T("上电默认 C  ·  启用遥控不会开启电机","Power-on default C · remote does not start motors"),16,590,330,12,Muted);
         }
     }
 }

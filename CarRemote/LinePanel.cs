@@ -6,6 +6,23 @@ namespace CarRemote {
     // 本面板仅发送一次目标和周期心跳。距离、减速和航向修正都在单片机完成。
     sealed class LinePanel:Panel {
         static readonly string[] Names={"待命","参数确认","对准航向","直线行驶","等待停稳","完成 · 请锁存测点","已取消","心跳超时","传感器异常","偏离路线","总时长超限","拒绝 · 检查电机、姿态或速度保护","巡航未接近目标 · 已归零","拒绝 · 指令超过 300 ms，请重试","拒绝 · 原点已变或距离超过 5 cm","拒绝 · 等车身稳定半秒后重新点击"};
+        static readonly string[] EnglishNames={"Idle","Confirming","Turning to heading","Driving","Settling","Finished","Cancelled","Heartbeat lost","Sensor fault","Left the route","Took too long","Refused · check motors, attitude or speed","Stopped · not getting closer","Refused · command arrived late, retry","Refused · origin changed or more than 5 cm away","Refused · wait until the car is steady"};
+        public static string StateName(int state){
+            return state<0 || state>=Names.Length?L.T("未知状态","Unknown state"):L.T(Names[state],EnglishNames[state]);
+        }
+        public string StatusText {get{return status.Text;}}
+        public string ProgressText {get{return progress.Text;}}
+        // 主页走路线用的是画线模式；回到高级页时取消勾选。
+        public void SetPathMode(bool on){
+            draw.Checked=on;
+            if(!on)speed.SelectedIndex=1;
+            Sync();
+        }
+        public bool StartRoute(int speedIndex){
+            draw.Checked=true;speed.SelectedIndex=speedIndex;Sync();
+            BeginTrial();
+            return Active;
+        }
         readonly NumericUpDown distance=new NumericUpDown(),heading=new NumericUpDown();
         readonly ComboBox unit=new ComboBox(),speed=new ComboBox();
         readonly Face start=new Face(),stop=new Face();
@@ -33,26 +50,30 @@ namespace CarRemote {
         void Add(Control c,string title,int x,int y,int w,int h){
             c.SetBounds(x,y,w,h);Controls.Add(c);c.Text=title;
         }
+        void Add(Control c,string zh,string en,int x,int y,int w,int h){
+            c.SetBounds(x,y,w,h);Controls.Add(c);L.Bind(c,zh,en);
+        }
         public LinePanel(Action<Frame> output,Action cancel){
             send=output;interrupt=cancel;
             BackColor=Color.White;ForeColor=Color.FromArgb(21,43,60);
-            Add(arc,"1/4 圆弧（半径，正左负右）",16,12,220,25);
-            Add(draw,"走画的线",250,12,122,25);
-            Add(clear,"清除画线",282,45,84,31);clear.BackColor=Remote.Teal;clear.ForeColor=Color.White;
-            Add(new Label(),"距离",16,49,50,26);Add(distance,"3",74,46,112,29);
+            Add(arc,"1/4 圆弧（半径，正左负右）","1/4 arc (radius, + left)",16,12,220,25);
+            Add(draw,"走画的线","Drawn line",250,12,122,25);
+            Add(clear,"清除画线","Clear",282,45,84,31);clear.BackColor=Remote.Teal;clear.ForeColor=Color.White;
+            Add(new Label(),"距离","Dist.",16,49,56,26);Add(distance,"3",74,46,112,29);
             distance.DecimalPlaces=2;distance.Minimum=-10;distance.Maximum=10;distance.Value=3;distance.Increment=.25M;
             Add(unit,"",191,46,78,28);unit.DropDownStyle=ComboBoxStyle.DropDownList;
-            unit.Items.AddRange(new[]{"格","m"});unit.SelectedIndex=0;
-            Add(new Label(),"航向 °",16,88,60,26);Add(heading,"0",74,85,90,29);
+            unit.Items.AddRange(new[]{L.T("格","tile"),"m"});unit.SelectedIndex=0;
+            Add(new Label(),"航向 °","Head. °",16,88,58,26);Add(heading,"0",74,85,90,29);
             heading.Minimum=-180;heading.Maximum=180;heading.Increment=5;
-            Add(new Label(),"速度 m/s",176,88,92,26);Add(speed,"",272,85,94,29);
+            Add(new Label(),"速度 m/s","Speed m/s",176,88,92,26);Add(speed,"",272,85,94,29);
             speed.DropDownStyle=ComboBoxStyle.DropDownList;
             speed.Items.AddRange(new[]{"0.05","0.10","0.15","0.20"});speed.SelectedIndex=1;
             Add(target,"",16,125,360,27);Add(status,"",16,155,360,29);status.ForeColor=Remote.Teal;
             Add(progress,"",16,185,360,27);
-            Add(start,"开始实验",16,217,168,42);Add(stop,"中止并归零",194,217,172,42);
+            Add(start,"开始实验","Start test",16,217,168,42);Add(stop,"中止并归零","Abort",194,217,172,42);
             start.BackColor=Remote.Teal;stop.BackColor=Color.Firebrick;start.ForeColor=stop.ForeColor=Color.White;
-            Add(new Label(),"先按车身键平衡，站稳后在右侧设原点。\n空格或切出窗口中止。归零仍保持平衡。",16,273,355,53);
+            Add(new Label(),"先按车身键平衡，站稳后在右侧设原点。\n空格或切出窗口中止。归零仍保持平衡。",
+                "Stand the car up, then set origin (right).\nSpace or leaving the window aborts.",16,273,355,53);
             start.Click+=(s,e)=>BeginTrial();
             arc.CheckedChanged+=(s,e)=>{if(arc.Checked){draw.Checked=false;unit.SelectedIndex=0;distance.Value=1;}Sync();};
             draw.CheckedChanged+=(s,e)=>{if(draw.Checked){arc.Checked=false;if(speed.SelectedIndex<2)speed.SelectedIndex=2;}failure="";Sync();};
@@ -88,11 +109,12 @@ namespace CarRemote {
                 DrawnPath.Following=route.Fresh();
                 send(Frame.StartLine(mm,cfg|2048,origin,p.Ms));
             }else if(now-sentAt>600){
-                if(++tries>5){failure="路线发送失败，请确认小车已烧录新固件";interrupt();return;}
+                if(++tries>5){failure=L.T("路线发送失败，请确认小车已烧录新固件","Could not send the route. Check the car firmware.");interrupt();return;}
                 SendChunk();
             }
         }
         public void Reset(){running=uploading=false;p=null;allow=false;Sync();}
+        public void Retranslate(){unit.Items[0]=L.T("格","tile");failure="";Sync();}
         public void Cancel(){running=uploading=false;Sync();}
         void Sync(){
             bool fresh=p!=null && clock.ElapsedMilliseconds-received<250;
@@ -110,15 +132,16 @@ namespace CarRemote {
             double r=Math.Abs(Limit)*.001,side=Limit>0?1:-1;
             double ex=arc.Checked?r*Math.Cos(a)-r*side*Math.Sin(a):Limit*.001*Math.Cos(a);
             double ey=arc.Checked?r*Math.Sin(a)+r*side*Math.Cos(a):Limit*.001*Math.Sin(a);
-            target.Text=range?String.Format("目标 ({0:F3}, {1:F3}) m   {2:F3} 格   {3:F2} m/s",ex,ey,Math.Abs(Limit)/800.0,(speed.SelectedIndex+1)*.05):
-                arc.Checked?"半径需在 0.40 至 2.00 m 内":"距离绝对值需在 0.20 至 8.00 m 内";
-            if(draw.Checked)target.Text=drawn==null?"在右图上从中心红点按住鼠标画线":
-                String.Format("路线 {0:F2} m（{1:F2} 格）  起步朝 {2}°  {3:F2} m/s",drawn.Length,drawn.Length/Position.Tile,drawn.Heading,(speed.SelectedIndex+1)*.05);
-            status.Text=!fresh?"等待新位置帧":Active && !accepted?"正在核对车端目标":!p.Ready?"等待校准":p.Gap?"漏采，请重新设原点":
-                p.Slow && p.Running?"推进较慢 · 仍在行驶":p.State>=Names.Length?"未知状态":p.Arc && p.State==3?"圆弧行驶":(p.Flags&1)==0?"电机未启用":!p.Running && p.State!=5 && p.X*p.X+p.Y*p.Y>.0025?"请在右侧设原点":Names[p.State];
-            if(p!=null && p.Running && p.Route!=null && p.State==3)status.Text=p.Slow?"推进较慢 · 仍在行驶":"沿画线行驶";
-            progress.Text=p!=null && p.Mm!=0 && p.State!=0?String.Format("剩余 {0:F3} m     {2} {1:F3} m",p.Remaining,p.Cross,p.Route!=null?"偏离画线":p.Arc?"偏离圆弧":"横偏"):"航向相对原点，左转为正";
-            if(uploading)status.Text=String.Format("正在发送路线 {0}/{1}",sent,route.Count);
+            target.Text=range?String.Format(L.T("目标 ({0:F3}, {1:F3}) m   {2:F3} 格   {3:F2} m/s","Goal ({0:F3}, {1:F3}) m   {2:F3} tiles   {3:F2} m/s"),ex,ey,Math.Abs(Limit)/800.0,(speed.SelectedIndex+1)*.05):
+                arc.Checked?L.T("半径需在 0.40 至 2.00 m 内","Radius must be 0.40 to 2.00 m"):L.T("距离绝对值需在 0.20 至 8.00 m 内","Distance must be 0.20 to 8.00 m");
+            if(draw.Checked)target.Text=drawn==null?L.T("在右图上从中心红点按住鼠标画线","Drag on the map from the red dot"):
+                String.Format(L.T("路线 {0:F2} m（{1:F2} 格）  起步朝 {2}°  {3:F2} m/s","Route {0:F2} m ({1:F2} tiles)  heading {2}°  {3:F2} m/s"),drawn.Length,drawn.Length/Position.Tile,drawn.Heading,(speed.SelectedIndex+1)*.05);
+            string slow=L.T("推进较慢 · 仍在行驶","Moving slowly · still driving");
+            status.Text=!fresh?L.T("等待新位置帧","Waiting for position data"):Active && !accepted?L.T("正在核对车端目标","Checking with the car"):!p.Ready?L.T("等待校准","Calibrating"):p.Gap?L.T("漏采，请重新设原点","Data gap, set origin again"):
+                p.Slow && p.Running?slow:p.State>=Names.Length?L.T("未知状态","Unknown state"):p.Arc && p.State==3?L.T("圆弧行驶","Driving the arc"):(p.Flags&1)==0?L.T("电机未启用","Motors off"):!p.Running && p.State!=5 && p.X*p.X+p.Y*p.Y>.0025?L.T("请在右侧设原点","Set origin on the right"):StateName(p.State);
+            if(p!=null && p.Running && p.Route!=null && p.State==3)status.Text=p.Slow?slow:L.T("沿路线行驶","Following the route");
+            progress.Text=p!=null && p.Mm!=0 && p.State!=0?String.Format(L.T("剩余 {0:F3} m     {2} {1:F3} m","Left {0:F3} m     {2} {1:F3} m"),p.Remaining,p.Cross,p.Route!=null?L.T("偏离路线","off route"):p.Arc?L.T("偏离圆弧","off arc"):L.T("横偏","sideways")):L.T("航向相对原点，左转为正","Heading from origin, left is positive");
+            if(uploading)status.Text=String.Format(L.T("正在发送路线 {0}/{1}","Sending route {0}/{1}"),sent,route.Count);
             else if(failure!="" && !Busy)status.Text=failure;
         }
         public void UpdateData(Position[] points,bool permitted,bool alarm){

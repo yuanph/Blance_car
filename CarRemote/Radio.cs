@@ -35,7 +35,7 @@ namespace CarRemote
         public override string ToString()
         {
             return String.Format("{0}    ·    {1:X12}    ·    {2} dBm",
-                String.IsNullOrWhiteSpace(Name) ? "未命名设备" : Name, Address, Rssi);
+                String.IsNullOrWhiteSpace(Name) ? L.T("未命名设备","Unnamed device") : Name, Address, Rssi);
         }
     }
 
@@ -60,7 +60,7 @@ namespace CarRemote
         void OnStopped(BluetoothLEAdvertisementWatcher s, BluetoothLEAdvertisementWatcherStoppedEventArgs e)
         {
             var end=End;
-            if (end!=null) end(e.Error==BluetoothError.Success ? "" : "扫描中断 "+e.Error);
+            if (end!=null) end(e.Error==BluetoothError.Success ? "" : L.T("扫描中断 ","Scan stopped: ")+e.Error);
         }
         public void Dispose()
         {
@@ -84,25 +84,25 @@ namespace CarRemote
         GattWriteOption option;
         bool disposed;
         public Action Lost;
-        public string Mode { get { return option==GattWriteOption.WriteWithoutResponse ? "无响应写入" : "带响应写入"; } }
+        public string Mode { get { return option==GattWriteOption.WriteWithoutResponse ? L.T("无响应写入","write without response") : L.T("带响应写入","write with response"); } }
         public static GattWriteOption SelectMode(GattCharacteristicProperties flags)
         {
             if ((flags & GattCharacteristicProperties.WriteWithoutResponse)!=0)
                 return GattWriteOption.WriteWithoutResponse;
             if ((flags & GattCharacteristicProperties.Write)!=0)
                 return GattWriteOption.WriteWithResponse;
-            throw new InvalidOperationException("FFF2 不支持写入");
+            throw new InvalidOperationException(L.T("FFF2 不支持写入","FFF2 cannot be written"));
         }
         public async Task Connect(Peer peer)
         {
             var dev=await BluetoothLEDevice.FromBluetoothAddressAsync(peer.Address,peer.Type).ToTask();
-            if (dev==null) throw new InvalidOperationException("设备不可用，请先断开手机蓝牙连接");
+            if (dev==null) throw new InvalidOperationException(L.T("设备不可用，请先断开手机蓝牙连接","Device unavailable. Disconnect the phone first."));
             if (disposed) { dev.Dispose(); return; }
             device=dev;
             var result=await dev.GetGattServicesAsync(BluetoothCacheMode.Uncached).ToTask();
             if (disposed) { foreach (var service in result.Services) service.Dispose(); return; }
             if (result.Status!=GattCommunicationStatus.Success)
-                throw new InvalidOperationException("服务发现失败 "+result.Status);
+                throw new InvalidOperationException(L.T("服务发现失败 ","Service discovery failed: ")+result.Status);
             services.AddRange(result.Services);
             foreach (var service in services)
             {
@@ -113,10 +113,10 @@ namespace CarRemote
                 option=SelectMode(channel.CharacteristicProperties);
                 dev.ConnectionStatusChanged+=StatusChanged;
                 if (dev.ConnectionStatus!=BluetoothConnectionStatus.Connected)
-                    throw new InvalidOperationException("连接已中断");
+                    throw new InvalidOperationException(L.T("连接已中断","Connection interrupted"));
                 return;
             }
-            throw new InvalidOperationException("找不到遥控写入通道 FFF2，请核对设备");
+            throw new InvalidOperationException(L.T("找不到遥控写入通道 FFF2，请核对设备","Write channel FFF2 not found. Check the device."));
         }
         Recorder capture;
         bool watching;
@@ -167,12 +167,12 @@ namespace CarRemote
                 incoming=c; receive=rec.Receive; c.ValueChanged+=OnData;
                 var result=await c.WriteClientCharacteristicConfigurationDescriptorAsync(kind).ToTask();
                 if(disposed) return;
-                if(result!=GattCommunicationStatus.Success) throw new InvalidOperationException("订阅 FFF1 失败 "+result);
+                if(result!=GattCommunicationStatus.Success) throw new InvalidOperationException(L.T("订阅 FFF1 失败 ","Subscribing to FFF1 failed: ")+result);
                 ObserveConnection(rec);
                 rec.Subscribed();
                 return;
             }
-            throw new InvalidOperationException("没有找到支持通知的 FFF1 通道");
+            throw new InvalidOperationException(L.T("没有找到支持通知的 FFF1 通道","No notifying FFF1 channel found"));
         }
         void OnData(GattCharacteristic source,GattValueChangedEventArgs args)
         {
@@ -198,13 +198,13 @@ namespace CarRemote
         public async Task Write(Frame frame)
         {
             if (disposed || device==null || device.ConnectionStatus!=BluetoothConnectionStatus.Connected)
-                throw new InvalidOperationException("蓝牙已断开");
+                throw new InvalidOperationException(L.T("蓝牙已断开","Bluetooth disconnected"));
             using (var writer=new DataWriter())
             {
                 writer.WriteBytes(frame.Bytes());
                 var result=await channel.WriteValueAsync(writer.DetachBuffer(),option).ToTask();
                 if (result!=GattCommunicationStatus.Success)
-                    throw new InvalidOperationException("写入失败 "+result);
+                    throw new InvalidOperationException(L.T("写入失败 ","Write failed: ")+result);
             }
         }
         public void Dispose()

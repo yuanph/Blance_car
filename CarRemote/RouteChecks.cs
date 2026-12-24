@@ -11,6 +11,89 @@ namespace CarRemote {
             for(int i=1;i<=samples;i++){double k=(double)i/samples;sx.Add(x(k));sy.Add(y(k));}
             return Route.Build(sx,sy,out note);
         }
+
+        // ---- 路线重走：录制和流程 ----
+        static Position At(uint ms,double x,double y,double yaw,int origin=1,int state=0,bool motor=true){
+            var b=new byte[20];b[1]=0x61;
+            BitConverter.GetBytes((short)Math.Round(x*1000)).CopyTo(b,8);
+            BitConverter.GetBytes((short)Math.Round(y*1000)).CopyTo(b,10);
+            BitConverter.GetBytes((ushort)(state<<12)).CopyTo(b,14);
+            BitConverter.GetBytes((short)Math.Round(yaw*100)).CopyTo(b,16);
+            return new Position(b,ms,(int)(ms/40),(motor?1:0)|2|(origin<<4));
+        }
+        static double Sway(uint ms){return .012*Math.Sin(ms*.001*2*Math.PI*1.3);}
+        // 从 x0 开到 x1（沿 X 轴，车头朝前），带平衡晃动。返回第一个让录制结束的原因。
+        static RouteRecorder.End Drive(RouteRecorder r,ref uint ms,double x0,double x1){
+            int steps=(int)Math.Ceiling(Math.Abs(x1-x0)/.006);
+            for(int i=1;i<=steps;i++){
+                ms+=40;
+                var why=r.Add(At(ms,x0+(x1-x0)*i/steps+Sway(ms),0,0));
+                if(why!=RouteRecorder.End.None)return why;
+            }
+            return RouteRecorder.End.None;
+        }
+        static void ReplayChecks(Action<string> log){
+            string note;var r=new RouteRecorder();uint ms=1000;
+            r.Start(At(ms,0,0,0));
+            for(int i=0;i<200;i++){ms+=40;r.Add(At(ms,Sway(ms),0,0));}
+            Check(r.Length==0 && r.Finish(out note)==null,"swaying in place records nothing");
+            r.Start(At(ms,0,0,0));
+            Check(Drive(r,ref ms,0,1)==RouteRecorder.End.None,"forward drive keeps recording");
+            var route=r.Finish(out note);
+            Check(route!=null && Math.Abs(route.Length-1)<.05 && Math.Abs(route.EndX-1)<.05,"forward drive length");
+            // 倒一小段（10 厘米）再往前：不多记。
+            r.Start(At(ms,0,0,0));Drive(r,ref ms,0,1);Drive(r,ref ms,1,.9);Drive(r,ref ms,.9,1.3);
+            route=r.Finish(out note);
+            Check(route!=null && Math.Abs(route.Length-1.3)<.06,"short back up is ignored");
+            // 倒车超过 20 厘米：继续录，倒的这一段也在路线里。
+            r.Start(At(ms,0,0,0));Drive(r,ref ms,0,1);
+            Check(Drive(r,ref ms,1,.5)==RouteRecorder.End.None,"reversing keeps recording");
+            route=r.Finish(out note);
+            Check(route!=null && route.Length>1.35 && route.Length<1.55 && Math.Abs(route.EndX-.5)<.08,"reversed part is recorded");
+            // 倒车以后再往前开，照样录。
+            r.Start(At(ms,0,0,0));Drive(r,ref ms,0,1);Drive(r,ref ms,1,.5);
+            Check(Drive(r,ref ms,.5,1.2)==RouteRecorder.End.None,"forward again keeps recording");
+            route=r.Finish(out note);
+            Check(route!=null && route.Length>1.9 && route.Length<2.25 && Math.Abs(route.EndX-1.2)<.08,"forward after reversing");
+            r.Start(At(ms,0,0,0));Check(r.Add(At(ms+1000,0,0,0))==RouteRecorder.End.Gap,"data gap");
+            r.Start(At(ms,0,0,0));Check(r.Add(At(ms+40,0,0,0,1,0,false))==RouteRecorder.End.MotorOff,"motor off");
+            r.Start(At(ms,0,0,0));Check(r.Add(At(ms+40,0,0,0,2))==RouteRecorder.End.Origin,"origin change");
+
+            int locks=0,zeros=0,arms=0,starts=0;bool active=false;long now=0;
+            var session=new RouteSession{Lock=()=>locks++,Zero=()=>zeros++,Arm=()=>{arms++;return true;},
+                StartRun=()=>{starts++;active=true;return true;},RunActive=()=>active,StateName=s=>"state "+s};
+            Action<Position> feed=p=>{now+=40;session.Update(new[]{p},false,now);};
+            feed(At(ms+=40,0,0,0));
+            session.Record(now);
+            Check(locks==1 && zeros==1 && session.Now==RouteSession.Step.ZeroRecord,"record locks and sets origin");
+            feed(At(ms+=40,0,0,0));Check(arms==0,"waits for the new origin");
+            feed(At(ms+=40,0,0,0,2));Check(arms==1 && session.Now==RouteSession.Step.Recording,"arms after origin");
+            for(int i=1;i<=170;i++)feed(At(ms+=40,.006*i,0,0,2));
+            session.StopRecording();
+            Check(session.Now==RouteSession.Step.Idle && session.Recorded!=null && DrawnPath.Current==session.Recorded &&
+                Math.Abs(session.Recorded.Length-1)<.06,"recorded route is kept");
+            session.Run(now);
+            feed(At(ms+=40,0,0,0,3));
+            for(int i=0;i<15;i++)feed(At(ms+=40,0,0,0,3));
+            Check(starts==0,"waits for the car to settle before starting");
+            for(int i=0;i<10;i++)feed(At(ms+=40,0,0,0,3));
+            Check(starts==1 && session.Now==RouteSession.Step.Running,"starts the run");
+            active=false;feed(At(ms+=40,0,0,0,3,15));
+            for(int i=0;i<25;i++)feed(At(ms+=40,0,0,0,3,15));
+            Check(starts==2,"retries when the car was still moving");
+            active=false;feed(At(ms+=40,1,0,0,3,5));
+            Check(session.Now==RouteSession.Step.Idle && session.Note()=="state 5","reports the result");
+            session.Record(now);
+            for(int i=0;i<90;i++)feed(At(ms+=40,0,0,0,3));
+            Check(session.Now==RouteSession.Step.Idle && session.Note!=null && arms==1,"gives up if origin is not confirmed");
+            session.Record(now);feed(At(ms+=40,0,0,0,4,0,false));
+            Check(session.Now==RouteSession.Step.Idle && arms==1,"does not record with motors off");
+            session.Record(now);feed(At(ms+=40,0,0,0,5));
+            int before=locks;feed(At(ms+=40,0,0,0,5,0,false));
+            Check(session.Now==RouteSession.Step.Idle && locks==before+1,"stops the car when recording ends by itself");
+            DrawnPath.Current=DrawnPath.Following=null;
+            log("PASS recording filters sway, keeps reversing, record and replay steps");
+        }
         public static void Run(Action<string> log){
             string note;
             var straight=Stroke(k=>1.6*k,k=>0,40,out note);
@@ -83,6 +166,7 @@ namespace CarRemote {
                 draw.Checked=false;DrawnPath.Current=DrawnPath.Following=null;
             }
             log("PASS drawing, packet-by-packet upload, start and progress");
+            ReplayChecks(log);
         }
     }
 }

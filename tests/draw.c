@@ -85,7 +85,65 @@ static void uturnCase(float driftX,float driftY,int expectDone){
     if(expectDone)assert(line.state==LINE_DONE && ran && worst<.10f);
     else assert(line.state==LINE_DEVIATION && !ran);
 }
+// 开过去、原地掉头、开回来。车在掉头点应当停下转身，不能边走边甩大弯。
+// drift 是原地掉头 180 度时车身挪动的距离（实车约 15 厘米），dir 是挪动方向。
+static float worstAll,tipLow=9,tipHigh;
+static void outAndBack(float gain,float drift,float dir,int speed){
+    int x[24],y[24],n=0;
+    for(int i=0;i<=9;i++){x[n]=10*i;y[n]=0;n++;}
+    for(int i=8;i>=0;i--){x[n]=10*i;y[n]=2;n++;}
+    init();upload_all(x,y,n);start(n,0,speed);assert(line.state==LINE_WAIT && Path_Corners()==1);
+    float cx=0,cy=0,yaw=0,v=0,w=0,worst=0,tip=0;
+    for(int k=0;k<3000 && busy();k++){
+        char msg[8];t+=40;q.ms=t;
+        q.x=cx+noise(.003f);q.y=cy+noise(.003f);q.yaw=yaw*57.29578f+noise(.3f);
+        while(q.yaw>180)q.yaw-=360;
+        while(q.yaw<-180)q.yaw+=360;
+        sprintf(msg,"K%04X",t&65535);Line_Command(msg);
+        Line_Update(v+noise(.08f));
+        v+=(move-v)*.04f/.8f;
+        w+=(turn*gain-w)*.04f/.2f;
+        yaw+=w*.04f;cx+=v*cosf(yaw)*.04f;cy+=v*sinf(yaw)*.04f;
+        // 只在几乎不前进、大幅转向时挪车。
+        if(fabsf(move)<.03f && fabsf(turn)>1){
+            float part=fabsf(w)*.04f/3.14159f*drift;
+            cx+=part*cosf(dir);cy+=part*sinf(dir);
+        }
+        float ux=cx<0?0:cx>.9f?.9f:cx,off=hypotf(cx-ux,cy);
+        if(off>worst)worst=off;
+        if(cx>tip)tip=cx;
+    }
+    if(line.state!=LINE_DONE || worst>.20f || tip<.80f || tip>1.10f || hypotf(cx,cy-.02f)>.08f){
+        printf("out-and-back gain %.2f drift %.2f dir %.1f speed %d: state %u worst %.0f cm tip %.2f end (%.2f, %.2f)\n",
+               gain,drift,dir,speed,line.state,worst*100,tip,cx,cy);
+        assert(0);
+    }
+    if(worst>worstAll)worstAll=worst;
+    if(tip<tipLow)tipLow=tip;
+    if(tip>tipHigh)tipHigh=tip;
+    assert(!move && !turn);
+}
+static int countCorners(const float (*p)[2],int n){
+    Path_Clear();
+    for(int i=0;i<n;i++)assert(Path_Add(p[i][0],p[i][1]));
+    Path_Start(.15f);
+    return Path_Corners();
+}
+static void cornerCases(void){
+    // 直角、缓弯不算掉头点；原地掉头录下的小圈算一个。
+    static const float right[][2]={{0,0},{.1f,0},{.2f,0},{.3f,0},{.3f,.1f},{.3f,.2f},{.3f,.3f}};
+    static const float wide[][2]={{0,0},{.1f,0},{.2f,0},{.3f,.03f},{.36f,.11f},{.36f,.21f},{.3f,.29f},{.2f,.32f},{.1f,.32f}};
+    static const float loop[][2]={{0,0},{.1f,0},{.2f,0},{.3f,0},{.36f,.02f},{.38f,.08f},{.34f,.13f},{.26f,.14f},{.16f,.14f},{.06f,.14f}};
+    assert(countCorners(right,7)==0 && countCorners(wide,9)==0 && countCorners(loop,10)==1);
+    for(int sp=1;sp<4;sp++)for(float gain=.25f;gain<.36f;gain+=.05f){
+        outAndBack(gain,0,0,sp);
+        for(int d=0;d<8;d++)outAndBack(gain,.15f,d*.785398f,sp);
+    }
+    printf("PASS corners: detection, stop-and-turn out and back: worst %.0f cm, turn point %.2f to %.2f m\n",
+           worstAll*100,tipLow,tipHigh);
+}
 int main(void){
+    cornerCases();
     uturnCase(-.02f,-.15f,1);   // 实车第一次
     uturnCase(.12f,-.09f,1);    // 实车第二次
     uturnCase(.14f,.14f,1);     // 更差一点：挪了 20 厘米

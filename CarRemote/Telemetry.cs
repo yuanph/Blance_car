@@ -161,9 +161,9 @@ namespace CarRemote
                 double cmd=Signal((v&2047)-1024,-1024,.001);
                 Velocity=Signal((v>>11)-4096,-4096,.001);
                 double left=Signal((w&4095)-2048,-2048,.05),right=Signal((w>>12)-2048,-2048,.05);
-                TrackText=String.Format("目标 {0}°  实际 {1:F2}°  误差 {2}°   速度 {3:F3}/{4:F3} m/s   轮速 {5:F2}/{6:F2} rad/s  {7}",
+                TrackText=String.Format(L.T("目标 {0}°  实际 {1:F2}°  误差 {2}°   速度 {3:F3}/{4:F3} m/s   轮速 {5:F2}/{6:F2} rad/s  {7}","Target {0}°  actual {1:F2}°  error {2}°   speed {3:F3}/{4:F3} m/s   wheels {5:F2}/{6:F2} rad/s  {7}"),
                     Double.IsNaN(sp)?"—":sp.ToString("F2"),Pitch,valid?error.ToString("F2"):"—",cmd,Velocity,left,right,
-                    (Flags&2)==0?"IMU无效":(Flags&1)==0?"待机":valid?"启用":"无效");
+                    (Flags&2)==0?L.T("IMU无效","IMU invalid"):(Flags&1)==0?L.T("待机","standby"):valid?L.T("启用","on"):L.T("无效","invalid"));
                 Frames++;
                 output(String.Format(CultureInfo.InvariantCulture,
                     "{0:O},{1},{2},{3},{4},{5},{6},{7:F2},{8:F2},{9:F2},{10:F3},{11:F3},{12:F2},{13:F2},{14},{15}",
@@ -182,8 +182,8 @@ namespace CarRemote
                 Battery=Signal(buf[15],255,.04);
                 double pl=Signal(unchecked((sbyte)buf[16]),-128,1),pr=Signal(unchecked((sbyte)buf[17]),-128,1);
                 Pitch=Velocity=Gx=Double.NaN;
-                WheelText=String.Format("加速度 {0:F3} / {1:F3} / {2:F3} g   轮速 {3:F3} / {4:F3} rad/s   {5:F2} V   PWM {6}/{7}% {8}",
-                    x,y,z,l,r,Battery,pl,pr,(Flags&2)==0?"IMU无效":(Flags&1)==0?"关闭":"启用");
+                WheelText=String.Format(L.T("加速度 {0:F3} / {1:F3} / {2:F3} g   轮速 {3:F3} / {4:F3} rad/s   {5:F2} V   PWM {6}/{7}% {8}","Accel {0:F3} / {1:F3} / {2:F3} g   wheels {3:F3} / {4:F3} rad/s   {5:F2} V   PWM {6}/{7}% {8}"),
+                    x,y,z,l,r,Battery,pl,pr,(Flags&2)==0?L.T("IMU无效","IMU invalid"):(Flags&1)==0?L.T("关闭","off"):L.T("启用","on"));
                 Frames++;
                 output(String.Format(CultureInfo.InvariantCulture,
                     "{0:O},{1},{2},{3},{4},{5},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F2},{12},{13},{14},{15}",
@@ -254,11 +254,11 @@ namespace CarRemote
         int dropped,blocks,bytes;
         volatile int rawAt,validAt,readyAt;
         volatile bool closed,ready,hasData,hasFrame;
-        volatile string failure,summary="等待 FFF1 数据";
-        public volatile string Detail="首帧校验通过后自动记录 CSV";
+        volatile string failure,summary=L.T("等待 FFF1 数据","Waiting for FFF1 data");
+        public volatile string Detail=L.T("首帧校验通过后自动记录 CSV","CSV recording starts with the first valid frame");
         public volatile string FileName;
         public volatile StreamMode Mode;
-        public volatile string Rate="等待数据";
+        public volatile string Rate=L.T("等待数据","No data yet");
         int rateAt,rateFrames;
         StreamMode rateMode;
         public volatile int IntervalUnits=0;
@@ -297,9 +297,9 @@ namespace CarRemote
         public static string Timeout(int now,int raw,int valid,int queued)
         {
             if(Age(now,valid)<=1500u) return null;
-            if(Age(now,raw)>1500u) return "回传超时，电脑未收到新的 FFF1 数据";
-            if(queued>0) return "回传超时，电脑接收队列有积压";
-            return "回传超时，仍有蓝牙数据，未拼出有效新帧";
+            if(Age(now,raw)>1500u) return L.T("回传超时，电脑未收到新的 FFF1 数据","Timeout: no new FFF1 data");
+            if(queued>0) return L.T("回传超时，电脑接收队列有积压","Timeout: the PC receive queue is backed up");
+            return L.T("回传超时，仍有蓝牙数据，未拼出有效新帧","Timeout: data arrives but no valid frame");
         }
         public string Display(out bool alarm)
         {
@@ -340,12 +340,12 @@ namespace CarRemote
             log.Flush();
             if(Mode!=StreamMode.Unknown && Age(now,rateAt)>=1000)
             {
-                Rate=String.Format("实收 {0:F1} 帧/秒",(decoder.Frames-rateFrames)*1000.0/Age(now,rateAt));
+                Rate=String.Format(L.T("实收 {0:F1} 帧/秒","{0:F1} frames/s"),(decoder.Frames-rateFrames)*1000.0/Age(now,rateAt));
                 rateAt=now; rateFrames=decoder.Frames;
             }
-            Detail=String.Format("已存 {0} 帧   缺号 {1}   校验失败 {2}   丢块 {3}   收到 {4} B   BLE {5}",
-                decoder.Frames,decoder.Missing,decoder.Bad,lost,total,interval==0?"未知":ms+" ms");
-            if(Mode==StreamMode.Full) Detail+=String.Format("   电机 {0} ms / 控制 {1} µs",decoder.MotorMax,decoder.ControlMax);
+            Detail=String.Format(L.T("已存 {0} 帧   缺号 {1}   校验失败 {2}   丢块 {3}   收到 {4} B   BLE {5}","Saved {0}   missing {1}   bad CRC {2}   dropped {3}   {4} B   BLE {5}"),
+                decoder.Frames,decoder.Missing,decoder.Bad,lost,total,interval==0?L.T("未知","?"):ms+" ms");
+            if(Mode==StreamMode.Full) Detail+=String.Format(L.T("   电机 {0} ms / 控制 {1} µs","   motor {0} ms / control {1} µs"),decoder.MotorMax,decoder.ControlMax);
         }
         void Consume()
         {
@@ -399,10 +399,10 @@ namespace CarRemote
                                         poses.Enqueue(decoder.Location);
                                     }
                                     if(rateMode!=decoder.Mode){
-                                        rateMode=decoder.Mode;rateAt=block.At;rateFrames=decoder.Frames;Rate="测量中";
+                                        rateMode=decoder.Mode;rateAt=block.At;rateFrames=decoder.Frames;Rate=L.T("测量中","measuring");
                                     }
                                     FileName=(trial?"line_":"pose_")+suffix;
-                                    summary=(trial?"直线实验    ":"位置轨迹    ")+((decoder.Flags&1)!=0?"电机启用":"电机关闭")+"    "+FileName;
+                                    summary=(trial?L.T("路线模式    ","Route mode    "):L.T("位置轨迹    ","Position    "))+((decoder.Flags&1)!=0?L.T("电机启用","motors on"):L.T("电机关闭","motors off"))+"    "+FileName;
                                     Mode=decoder.Mode;return;
                                 }
                                 lock(poses) poses.Clear();
@@ -414,7 +414,7 @@ namespace CarRemote
                                         pendingPitch.Enqueue(decoder.Comparison);
                                     }
                                     if(rateMode!=StreamMode.Pitch){
-                                        rateMode=StreamMode.Pitch;rateAt=block.At;rateFrames=decoder.Frames;Rate="测量中";
+                                        rateMode=StreamMode.Pitch;rateAt=block.At;rateFrames=decoder.Frames;Rate=L.T("测量中","measuring");
                                     }
                                     FileName="pitch_"+suffix;
                                     summary=decoder.Comparison.Status()+"    "+FileName;
@@ -434,13 +434,13 @@ namespace CarRemote
                                 {
                                     FileName=(yawOnly?"yaw_":tracking?"track_":diag?"wheel_":high?"fast_":"car_")+suffix;
                                     rateMode=decoder.Mode; rateAt=block.At; rateFrames=decoder.Frames;
-                                    Rate="测量中";
+                                    Rate=L.T("测量中","measuring");
                                 }
-                                summary=yawOnly?String.Format("航向实验    电机{0}    IMU {1}    车端初始零偏 {2}    {3}",
-                                    (decoder.Flags&1)!=0?"启用":"关闭",(decoder.Flags&2)!=0?"有效":"无效",
-                                    Double.IsNaN(decoder.Point.InitialBias)?"—":decoder.Point.InitialBias.ToString("F3")+" °/s", FileName):tracking?decoder.TrackText:diag?decoder.WheelText:String.Format("俯仰 {0:F2}°     车速 {1:F3} m/s     {2}     电机{3}     {4}",
-                                    decoder.Pitch,decoder.Velocity,high?String.Format("角速度 {0:F1} °/s",decoder.Gx):String.Format("电压 {0:F2} V",decoder.Battery),(decoder.Flags&1)!=0?"已启用":"未启用",
-                                    (decoder.Flags&2)!=0?"":"IMU 数据无效");
+                                summary=yawOnly?String.Format(L.T("航向实验    电机{0}    IMU {1}    车端初始零偏 {2}    {3}","Heading    motors {0}    IMU {1}    car bias {2}    {3}"),
+                                    (decoder.Flags&1)!=0?L.T("启用","on"):L.T("关闭","off"),(decoder.Flags&2)!=0?L.T("有效","OK"):L.T("无效","invalid"),
+                                    Double.IsNaN(decoder.Point.InitialBias)?"—":decoder.Point.InitialBias.ToString("F3")+" °/s", FileName):tracking?decoder.TrackText:diag?decoder.WheelText:String.Format(L.T("俯仰 {0:F2}°     车速 {1:F3} m/s     {2}     电机{3}     {4}","Pitch {0:F2}°     speed {1:F3} m/s     {2}     motors {3}     {4}"),
+                                    decoder.Pitch,decoder.Velocity,high?String.Format(L.T("角速度 {0:F1} °/s","rate {0:F1} °/s"),decoder.Gx):String.Format(L.T("电压 {0:F2} V","battery {0:F2} V"),decoder.Battery),(decoder.Flags&1)!=0?L.T("已启用","on"):L.T("未启用","off"),
+                                    (decoder.Flags&2)!=0?"":L.T("IMU 数据无效","IMU data invalid"));
                                 Mode=decoder.Mode;
                             });
                         }
@@ -453,11 +453,11 @@ namespace CarRemote
                     Trace(log);
                 }
             }
-            catch(Exception e) { Detail=e.Message; failure="记录失败"; }
+            catch(Exception e) { Detail=e.Message; failure=L.T("记录失败","Recording failed"); }
             finally
             {
                 foreach(var file in new[]{full,fast,wheel,track,yaw,pose,lineLog,loopLog,motorLog,pitchLog})
-                    if(file!=null) try {file.Dispose();} catch(IOException e) {Detail=e.Message; failure="保存失败";}
+                    if(file!=null) try {file.Dispose();} catch(IOException e) {Detail=e.Message; failure=L.T("保存失败","Save failed");}
             }
         }
     }

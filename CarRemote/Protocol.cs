@@ -140,7 +140,7 @@ namespace CarRemote
                     else { f=new Frame(requested); requested=StreamMode.Unknown; }
                     Task work=write(f);
                     if (!work.IsCompleted && await Task.WhenAny(work,Task.Delay(800))!=work)
-                        throw new TimeoutException("蓝牙写入超时，停车未确认");
+                        throw new TimeoutException(L.T("蓝牙写入超时，停车未确认","Bluetooth write timed out, stop not confirmed"));
                     await work;
                     Last=f; Count++;
                 }

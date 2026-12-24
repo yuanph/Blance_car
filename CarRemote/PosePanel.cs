@@ -99,32 +99,56 @@ namespace CarRemote {
         readonly Face zero=new Face(),freeze=new Face(),save=new Face();
         readonly ComboBox units=new ComboBox();
         Position last,held;
-        const int Ox=182,Oy=202,Half=158; // 图上原点和半宽，像素
+        bool big;                          // 主页的大地图；否则是高级页带实测按钮的小地图
+        public RouteRecorder Recording;    // 录制中时画出已经记下的路线
+        // 原点在图上的位置，以及绘图区的半宽、半高，单位像素。
+        int Ox {get{return big?Width/2:182;}}
+        int Oy {get{return big?36+HalfH:202;}}
+        int HalfW {get{return big?Width/2-14:158;}}
+        int HalfH {get{return big?(Height-36-62)/2:158;}}
+        float CellPixels {get{return (float)HalfH/cells;}}  // 一格多少像素
         List<double> strokeX,strokeY;      // 正在画的线，单位米
         Route saved;
-        int cells=3;                       // 图的半宽是几格
+        int cells=3;                       // 图的半高是几格
         public bool Available {get{return held==null && until==DateTime.MinValue;}}
-        string file,note="";
+        string file;
+        Func<string> note;
         bool stale=true,locked;
         DateTime until;
+        public bool Big {get{return big;}set{big=value;Arrange();Sync();}}
+        public void Retranslate(){
+            zero.Text=big?L.T("把起点设到车现在的位置","Set start point at the car"):L.T("车端设原点","Set origin");
+            save.Text=L.T("保存偏差","Save error");
+            units.Items[0]=L.T("格","tile");
+            Sync();
+        }
+        void Arrange(){
+            if(big)zero.SetBounds(Width-242,Height-50,230,36);
+            else zero.SetBounds(14,435,156,34);
+            if(big)zero.BackColor=Remote.Teal;
+            foreach(var c in new Control[]{freeze,save,units,tx,ty})c.Visible=!big;
+            Retranslate();
+        }
         public PosePanel(Action reset){
             BackColor=Color.White;DoubleBuffered=true;
-            zero.Text="车端设原点";freeze.Text="锁存测点";save.Text="保存偏差";
-            zero.SetBounds(14,435,156,34);freeze.SetBounds(180,435,168,34);
+            freeze.SetBounds(180,435,168,34);
             save.SetBounds(228,512,120,33);
             foreach(Face f in new[]{zero,freeze,save}){
                 f.ForeColor=Color.White;f.BackColor=Remote.Teal;Controls.Add(f);
             }
-            units.DropDownStyle=ComboBoxStyle.DropDownList;units.Items.AddRange(new[]{"格","m"});
+            units.DropDownStyle=ComboBoxStyle.DropDownList;units.Items.AddRange(new[]{L.T("格","tile"),"m"});
             units.SelectedIndex=0;units.SetBounds(14,515,75,30);Controls.Add(units);
             tx.SetBounds(46,478,123,26);ty.SetBounds(212,478,136,26);
             foreach(var t in new[]{tx,ty}){
                 t.Minimum=-9999;t.Maximum=9999;t.DecimalPlaces=4;t.Increment=.01M;Controls.Add(t);
             }
-            zero.Click+=(s,e)=>{until=DateTime.UtcNow.AddSeconds(3);note="等待车端确认原点";reset();Sync();};
+            zero.SetBounds(14,435,156,34);
+            zero.Click+=(s,e)=>{until=DateTime.UtcNow.AddSeconds(3);note=()=>L.T("等待车端确认原点","Waiting for the car");reset();Sync();};
             freeze.Click+=(s,e)=>{
                 held=held==null?last:null;
-                note=held==null?"已取消锁存":String.Format("锁存 ({0:F3}, {1:F3}) m  ·  请输入实测值",held.X,held.Y);
+                var kept=held;
+                if(kept==null)note=()=>L.T("已取消锁存","Released");
+                else note=()=>String.Format(L.T("锁存 ({0:F3}, {1:F3}) m  ·  请输入实测值","Held ({0:F3}, {1:F3}) m  ·  enter the measured value"),kept.X,kept.Y);
                 Sync();
             };
             save.Click+=(s,e)=>{
@@ -133,35 +157,39 @@ namespace CarRemote {
                 string row=held.Mark(x,y,out d);
                 try{
                     File.AppendAllText(file,(File.Exists(file)?"":Position.MarkHeader+(held.Trial?Position.LineHeader+Position.Extra:"")+Environment.NewLine)+row+Environment.NewLine,new UTF8Encoding(true));
-                    note=String.Format("已存 ΔX {0:F3}   ΔY {1:F3} m\n平面偏差 {2:F3} m  /  {3:F4} 格",held.X-x,held.Y-y,d,d/Position.Tile);
+                    double ex=held.X-x,ey=held.Y-y,distance=d;
+                    note=()=>String.Format(L.T("已存 ΔX {0:F3}   ΔY {1:F3} m\n平面偏差 {2:F3} m  /  {3:F4} 格","Saved ΔX {0:F3}   ΔY {1:F3} m\nDistance {2:F3} m  /  {3:F4} tiles"),ex,ey,distance,distance/Position.Tile);
                     held=null;
-                }catch(Exception ex){note="写入失败 "+ex.Message;}
+                }catch(Exception ex){string why=ex.Message;note=()=>L.T("写入失败 ","Write failed: ")+why;}
                 Sync();
             };
-            Sync();
+            Retranslate();
         }
         void Sync(){
             bool pending=until>DateTime.UtcNow;
             zero.Enabled=locked && !pending && held==null && !stale && last!=null && last.Ready;
             freeze.Enabled=locked && (held!=null || (zero.Enabled && !last.Gap && (!last.Trial || last.State==5)));
-            freeze.Text=held==null?"锁存测点":"取消锁存";
+            freeze.Text=held==null?L.T("锁存测点","Hold point"):L.T("取消锁存","Release");
             save.Enabled=tx.Enabled=ty.Enabled=units.Enabled=locked && held!=null;
             Invalidate();
         }
         public void SetLocked(bool value){if(value!=locked){locked=value;Sync();}}
-        public void ClearData(){last=held=null;path.Clear();until=DateTime.MinValue;note="";stale=true;Sync();}
-        float Px(double y){return Ox-(float)(y/Position.Tile)*Half/cells;}
-        float Py(double x){return Oy-(float)(x/Position.Tile)*Half/cells;}
+        public void ClearData(){last=held=null;path.Clear();until=DateTime.MinValue;note=null;stale=true;Sync();}
+        PointF At(double x,double y){
+            float perMetre=CellPixels/(float)Position.Tile;
+            return new PointF(Ox-(float)y*perMetre,Oy-(float)x*perMetre);
+        }
         void AddStroke(Point m){
-            double px=Math.Max(Ox-Half,Math.Min(Ox+Half,m.X)),py=Math.Max(Oy-Half,Math.Min(Oy+Half,m.Y));
-            strokeX.Add((Oy-py)*cells*Position.Tile/Half);strokeY.Add((Ox-px)*cells*Position.Tile/Half);
+            double px=Math.Max(Ox-HalfW,Math.Min(Ox+HalfW,m.X)),py=Math.Max(Oy-HalfH,Math.Min(Oy+HalfH,m.Y));
+            double perPixel=cells*Position.Tile/HalfH;
+            strokeX.Add((Oy-py)*perPixel);strokeY.Add((Ox-px)*perPixel);
         }
         internal void BeginStroke(Point m){
-            if(!DrawnPath.Enabled || Math.Abs(m.X-Ox)>Half || Math.Abs(m.Y-Oy)>Half)return;
-            if(!DrawnPath.Editable){note="现在不能画：请锁定遥控，等车停下";Invalidate();return;}
-            if((m.X-Ox)*(m.X-Ox)+(m.Y-Oy)*(m.Y-Oy)>18*18){note="请从中心红点按住鼠标开始画";Invalidate();return;}
+            if(!DrawnPath.Enabled || Math.Abs(m.X-Ox)>HalfW || Math.Abs(m.Y-Oy)>HalfH)return;
+            if(!DrawnPath.Editable){note=()=>L.T("现在不能画：请锁定遥控，等车停下","Cannot draw now: lock the remote and wait for the car to stop");Invalidate();return;}
+            if((m.X-Ox)*(m.X-Ox)+(m.Y-Oy)*(m.Y-Oy)>18*18){note=()=>L.T("请从中心红点按住鼠标开始画","Start dragging on the red dot");Invalidate();return;}
             strokeX=new List<double>();strokeY=new List<double>();Capture=true;
-            DrawnPath.Current=null;note="画到终点后松开鼠标";Invalidate();
+            DrawnPath.Current=null;note=()=>L.T("画到终点后松开鼠标","Release at the end point");Invalidate();
         }
         internal void MoveStroke(Point m){
             if(strokeX==null)return;
@@ -172,7 +200,7 @@ namespace CarRemote {
             AddStroke(m);
             var sx=strokeX;var sy=strokeY;strokeX=strokeY=null;Capture=false;
             string text;
-            DrawnPath.Current=Route.Build(sx,sy,out text);note=text;Invalidate();
+            DrawnPath.Current=Route.Build(sx,sy,out text);note=()=>text;Invalidate();
         }
         protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button==MouseButtons.Left)BeginStroke(e.Location);}
         protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);MoveStroke(e.Location);}
@@ -187,13 +215,14 @@ namespace CarRemote {
                     s.AppendLine(r.X(i).ToString("F2",CultureInfo.InvariantCulture)+","+r.Y(i).ToString("F2",CultureInfo.InvariantCulture));
                 string name=Path.GetFileName(markFile).Replace("line_marks_","path_"+DateTime.Now.ToString("HHmmss")+"_");
                 File.WriteAllText(Path.Combine(Path.GetDirectoryName(markFile),name),s.ToString(),new UTF8Encoding(true));
-            }catch(Exception ex){note="路线记录写入失败 "+ex.Message;}
+            }catch(Exception ex){string why=ex.Message;note=()=>L.T("路线记录写入失败 ","Could not save the route: ")+why;}
         }
         public void UpdatePoints(Position[] points,bool alarm,string markFile){
             stale=alarm;file=markFile;
             foreach(var v in points){
                 if(last!=null && (last.Trial!=v.Trial || last.Origin!=v.Origin || v.Ms<last.Ms)){
-                    ClearData();stale=alarm;note="坐标系已更新";
+                    ClearData();stale=alarm;
+                    if(!big)note=()=>L.T("坐标系已更新","Origin updated");
                 }
                 if(v.Ready){
                     if(path.Count>=18000)path.RemoveRange(0,1000);
@@ -202,48 +231,54 @@ namespace CarRemote {
                 last=v;
                 if(v.Route!=null && v.Running)SaveRoute(v.Route,markFile);
             }
-            if(until!=DateTime.MinValue && until<=DateTime.UtcNow){until=DateTime.MinValue;note="未确认原点，请重试";}
+            if(until!=DateTime.MinValue && until<=DateTime.UtcNow){until=DateTime.MinValue;note=()=>L.T("未确认原点，请重试","Origin not confirmed, try again");}
             Sync();
+        }
+        // 让所有路线都落在图里需要的半高格数。横向比纵向宽时，左右的点可以更远。
+        int Need(double x,double y,double margin){
+            double across=Math.Abs(y)*HalfH/HalfW;
+            return (int)Math.Ceiling(Math.Max(Math.Abs(x),across)/Position.Tile+margin);
         }
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;
             g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             Action<string,int,int> text=(s,x,y)=>g.DrawString(s,Font,Brushes.DarkSlateGray,x,y);
-            text("轮轴中心   /   每格 0.800 m     ↑ +X   ← +Y",12,10);
-            const int o=Ox,h=Oy;
+            text(big?L.T("每格 0.8 米      向上 = 车头方向，向左 = 车左边      红点 = 起点","1 square = 0.8 m      up = car's forward, left = car's left      red dot = start"):
+                L.T("轮轴中心   /   每格 0.800 m     ↑ +X   ← +Y","Axle centre  /  0.800 m per square   ↑ +X  ← +Y"),12,10);
+            int o=Ox,h=Oy,w=HalfW,hh=HalfH;
             Route drawn=DrawnPath.Enabled?DrawnPath.Current:null;
             int n=3;
-            foreach(var v in path)n=Math.Max(n,(int)Math.Ceiling(Math.Max(Math.Abs(v.X),Math.Abs(v.Y))/Position.Tile+.15));
+            foreach(var v in path)n=Math.Max(n,Need(v.X,v.Y,.15));
             bool goal=last!=null && last.Trial && last.Mm!=0 && last.State>=1 && last.State<=5;
             if(goal && last.Route==null)n=Math.Max(n,(int)Math.Ceiling(Math.Abs(last.Mm)/800.0+.15));
-            if(drawn!=null)for(int i=0;i<drawn.Count;i++)
-                n=Math.Max(n,(int)Math.Ceiling(Math.Max(Math.Abs(drawn.X(i)),Math.Abs(drawn.Y(i)))/Position.Tile));
+            if(drawn!=null)for(int i=0;i<drawn.Count;i++)n=Math.Max(n,Need(drawn.X(i),drawn.Y(i),0));
+            if(Recording!=null)for(int i=0;i<Recording.X.Count;i++)n=Math.Max(n,Need(Recording.X[i],Recording.Y[i],.15));
             // 画线过程中不改变比例。
             if(strokeX==null)cells=n;else n=cells;
-            float scale=158f/n;
-            for(int i=-n;i<=n;i++){
-                float a=i*scale;
-                g.DrawLine(Pens.Gainsboro,o+a,h-158,o+a,h+158);
-                g.DrawLine(Pens.Gainsboro,o-158,h+a,o+158,h+a);
-            }
-            g.DrawLine(Pens.SlateGray,o,h-158,o,h+158);g.DrawLine(Pens.SlateGray,o-158,h,o+158,h);
-            g.FillEllipse(Brushes.OrangeRed,o-4,h-4,8,8);
+            float scale=CellPixels;
+            int across=(int)(w/scale);
+            for(int i=-n;i<=n;i++)g.DrawLine(Pens.Gainsboro,o-w,h+i*scale,o+w,h+i*scale);
+            for(int i=-across;i<=across;i++)g.DrawLine(Pens.Gainsboro,o+i*scale,h-hh,o+i*scale,h+hh);
+            g.DrawLine(Pens.SlateGray,o,h-hh,o,h+hh);g.DrawLine(Pens.SlateGray,o-w,h,o+w,h);
+            g.FillEllipse(Brushes.OrangeRed,o-5,h-5,10,10);
             if(DrawnPath.Enabled && DrawnPath.Editable)g.DrawEllipse(Pens.OrangeRed,o-18,h-18,36,36);
             if(strokeX!=null && strokeX.Count>1){
                 var line=new PointF[strokeX.Count];
-                for(int i=0;i<line.Length;i++)line[i]=new PointF(Px(strokeY[i]),Py(strokeX[i]));
+                for(int i=0;i<line.Length;i++)line[i]=At(strokeX[i],strokeY[i]);
                 g.DrawLines(Pens.DarkOrange,line);
             }
             if(drawn!=null){
                 var line=new PointF[drawn.Count];
-                for(int i=0;i<line.Length;i++)line[i]=new PointF(Px(drawn.Y(i)),Py(drawn.X(i)));
-                using(var pen=new Pen(Color.DarkOrange,2))g.DrawLines(pen,line);
-                var end=line[line.Length-1];g.DrawEllipse(Pens.DarkOrange,end.X-6,end.Y-6,12,12);
+                for(int i=0;i<line.Length;i++)line[i]=At(drawn.X(i),drawn.Y(i));
+                using(var pen=new Pen(Color.DarkOrange,big?5:2)){
+                    pen.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;g.DrawLines(pen,line);
+                }
+                var end=line[line.Length-1];g.DrawEllipse(Pens.DarkOrange,end.X-7,end.Y-7,14,14);
             }else if(goal && strokeX==null){
                 var plan=new PointF[last.Route==null?25:128];
                 for(int i=0;i<plan.Length;i++){
                     double px,py;last.Plan(i/(plan.Length-1.0),out px,out py);
-                    plan[i]=new PointF(o-(float)(py/Position.Tile)*scale,h-(float)(px/Position.Tile)*scale);
+                    plan[i]=At(px,py);
                 }
                 g.DrawLines(Pens.DarkOrange,plan);
                 float gx=plan[plan.Length-1].X,gy=plan[plan.Length-1].Y;
@@ -252,23 +287,53 @@ namespace CarRemote {
             Position prev=null;PointF pt=new PointF();
             using(var pen=new Pen(Remote.Teal,2)){
                 foreach(var v in path){
-                    var next=new PointF(o-(float)(v.Y/Position.Tile)*scale,h-(float)(v.X/Position.Tile)*scale);
+                    var next=At(v.X,v.Y);
                     if(prev!=null && v.Ms-prev.Ms<=100 && prev.Gap==v.Gap)g.DrawLine(pen,pt,next);
                     prev=v;pt=next;
                 }
             }
+            if(Recording!=null){
+                if(Recording.X.Count>0){
+                    var line=new PointF[Recording.X.Count+1];
+                    line[0]=At(0,0);
+                    for(int i=1;i<line.Length;i++)line[i]=At(Recording.X[i-1],Recording.Y[i-1]);
+                    using(var pen=new Pen(Color.DarkOrange,4)){pen.DashStyle=System.Drawing.Drawing2D.DashStyle.Dash;g.DrawLines(pen,line);}
+                }
+                using(var font=new Font(Font.FontFamily,18,FontStyle.Bold,GraphicsUnit.Pixel)){
+                    string badge=String.Format(L.T("● 录制中  {0:F2} 米","● Recording  {0:F2} m"),Recording.Length);
+                    var size=g.MeasureString(badge,font);
+                    g.FillRectangle(Brushes.White,Width-size.Width-24,38,size.Width+12,size.Height+6);
+                    g.DrawString(badge,font,Brushes.Firebrick,Width-size.Width-18,41);
+                }
+            }
             if(prev!=null){
                 double a=prev.Yaw*Math.PI/180;
-                g.FillEllipse(Brushes.DarkBlue,pt.X-4,pt.Y-4,8,8);
-                g.DrawLine(Pens.DarkBlue,pt.X,pt.Y,pt.X-14*(float)Math.Sin(a),pt.Y-14*(float)Math.Cos(a));
-                text(String.Format("X {0:F3} m     Y {1:F3} m     θ {2:F2}°",prev.X,prev.Y,prev.Yaw),12,366);
-                text(String.Format("X {0:F4} 格     Y {1:F4} 格",prev.X/.8,prev.Y/.8),12,387);
+                float fx=-(float)Math.Sin(a),fy=-(float)Math.Cos(a); // 车头在屏幕上的方向
+                if(big){
+                    var nose=new PointF(pt.X+15*fx,pt.Y+15*fy);
+                    var left=new PointF(pt.X-7*fx+9*fy,pt.Y-7*fy-9*fx);
+                    var right=new PointF(pt.X-7*fx-9*fy,pt.Y-7*fy+9*fx);
+                    g.FillPolygon(Brushes.DarkBlue,new[]{nose,left,right});
+                    text(String.Format(L.T("车的位置：前 {0:F2} 米   左 {1:F2} 米   朝向 {2:F0}°","Car: {0:F2} m ahead   {1:F2} m left   heading {2:F0}°"),prev.X,prev.Y,prev.Yaw),12,Height-48);
+                }else{
+                    g.FillEllipse(Brushes.DarkBlue,pt.X-4,pt.Y-4,8,8);
+                    g.DrawLine(Pens.DarkBlue,pt.X,pt.Y,pt.X+14*fx,pt.Y+14*fy);
+                    text(String.Format("X {0:F3} m     Y {1:F3} m     θ {2:F2}°",prev.X,prev.Y,prev.Yaw),12,366);
+                    text(String.Format(L.T("X {0:F4} 格     Y {1:F4} 格","X {0:F4} tiles    Y {1:F4} tiles"),prev.X/.8,prev.Y/.8),12,387);
+                }
             }
-            text(stale?"数据过期":last==null || !last.Ready?"等待上电静止校准":last.Gap?"采样中断，请重新设原点":!locked?"锁定遥控后可测偏差":
-                (last.Flags&4)!=0?"本次舍弃轮式航向":"原点 "+last.Origin+"    实测值取轮轴中心",12,409);
-            text("X",19,480);text("Y",188,480);text("实测单位",97,518);
-            text(note,12,551);
-            text(last!=null && last.Trial?"估计 − 实测   /   Logs · line_marks_*.csv":"估计 − 实测    /    Logs · marks_*.csv",12,594);
+            string condition=last==null?L.T("还没有车的位置数据","No position data yet"):stale?L.T("数据过期","Data is old"):!last.Ready?L.T("等待上电静止校准","Calibrating, keep the car still"):
+                last.Gap?L.T("采样中断，请重新设原点","Sampling gap, set origin again"):null;
+            if(big){
+                if(condition!=null)text(condition,12,Height-26);
+                else if(note!=null)text(note(),12,Height-26);
+            }else{
+                text(condition!=null?condition:!locked?L.T("锁定遥控后可测偏差","Lock the remote to measure error"):
+                    (last.Flags&4)!=0?L.T("本次舍弃轮式航向","Wheel heading ignored this time"):String.Format(L.T("原点 {0}    实测值取轮轴中心","Origin {0}    measure at the axle centre"),last.Origin),12,409);
+                text("X",19,480);text("Y",188,480);text(L.T("实测单位","unit"),97,518);
+                if(note!=null)text(note(),12,551);
+                text(last!=null && last.Trial?L.T("估计 − 实测   /   Logs · line_marks_*.csv","estimate − measured  /  Logs · line_marks_*.csv"):L.T("估计 − 实测    /    Logs · marks_*.csv","estimate − measured  /  Logs · marks_*.csv"),12,594);
+            }
         }
     }
 }

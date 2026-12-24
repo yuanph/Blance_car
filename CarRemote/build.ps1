@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
 $dest = Join-Path $out 'CarRemote_Progress.exe'
 $refs = @('System','System.Core','System.Drawing','System.Windows.Forms','System.Runtime','System.Runtime.InteropServices.WindowsRuntime','System.Runtime.WindowsRuntime','System.Collections','System.Threading.Tasks')
 $libs = @($refs | ForEach-Object { "/r:$fx\$_.dll" }) + @('Foundation','Devices','Storage' | ForEach-Object { "/r:$md\Windows.$_.winmd" })
-& "$fx\csc.exe" /nologo /codepage:65001 /platform:x64 /target:winexe /optimize+ /warn:4 "/out:$dest" $libs .\DrawnPath.cs .\RouteChecks.cs .\LinePanel.cs .\PosePanel.cs .\PitchPanel.cs .\Yaw.cs .\YawPanel.cs .\Protocol.cs .\Radio.cs .\Remote.cs .\Telemetry.cs .\Checks.cs
+& "$fx\csc.exe" /nologo /codepage:65001 /platform:x64 /target:winexe /optimize+ /warn:4 "/out:$dest" $libs .\Lang.cs .\Replay.cs .\RoutePanel.cs .\DrawnPath.cs .\RouteChecks.cs .\LinePanel.cs .\PosePanel.cs .\PitchPanel.cs .\Yaw.cs .\YawPanel.cs .\Protocol.cs .\Radio.cs .\Remote.cs .\Telemetry.cs .\Checks.cs
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
 Write-Output "Built $dest"
 Copy-Item -LiteralPath $Frame -Destination (Join-Path $out 'test-frame.bin')

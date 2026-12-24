@@ -25,6 +25,7 @@ static uint8_t watching;
 #define TURN_SCALE 3.5f
 #define TURN_CMD_MAX 4.6f // 放大后的转向指令上限（手动遥控最大为 15）
 static uint8_t curve;
+static float spunYaw; // 原地掉头时，最近一次确认“车头确实在转”的角度
 // 起步推力：车走出这么远就撤掉；走不动的话，最晚过这么久也撤掉。
 #define NUDGE_OFF_M .03f
 #define NUDGE_MAX_MS 4000u
@@ -153,6 +154,13 @@ static void curveUpdate(const Pose *q,uint32_t now,float dt){
     }else{
         line.state=LINE_RUN;
         if(Path_Progress()>reached+.02f){reached=Path_Progress();progressTime=now;}
+        // 原地掉头时路程不增加；只要车头确实在转，就不算停滞。
+        if(cmd.spin){
+            float turned=q->yaw-spunYaw;
+            if(turned>180)turned-=360;
+            if(turned< -180)turned+=360;
+            if(fabsf(turned)>5){spunYaw=q->yaw;progressTime=now;}
+        }
         line.slow=now-progressTime>3000;
         // 8 秒没有向前进展：卡住、打滑或原地打转，一律停止。
         if(now-progressTime>8000){finish(LINE_STALLED);return;}
@@ -304,7 +312,9 @@ void Line_Update(float velocity){
     // 每 5 ms 检查失联、姿态、坐标系和超时。退出时保持原平衡环工作。
     if(now-beat>=900){finish(LINE_LINK);return;}
     if(!healthy(q,now) || q->epoch!=epoch){finish(LINE_SENSOR);return;}
-    if(now-began>20000u+(uint32_t)(2000*length/cruise)){finish(LINE_TIMEOUT);return;}
+    // 每个掉头点多给 10 秒。
+    uint32_t extra=curve?10000u*(uint32_t)Path_Corners():0u;
+    if(now-began>20000u+extra+(uint32_t)(2000*length/cruise)){finish(LINE_TIMEOUT);return;}
     if(q->ms==previous || line.state==LINE_WAIT)return;
     // 真正的定位更新中断归为传感器异常（状态 8），与路线偏差（状态 9）区分。
     uint32_t elapsed=q->ms-previous;
